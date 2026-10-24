@@ -1,0 +1,71 @@
+{
+  "project": "tibo_codex_cli_demo",
+  "title": "一条推文，CLI 用量翻倍",
+  "theme": "linear-graphite",
+  "engine": "edge_tts",
+  "voice": "zh-CN-YunxiNeural",
+  "fps": 30,
+  "source": {
+    "generatedBy": "manual_from_x_fetcher",
+    "tweetId": "2113770862860222611",
+    "tweetUrl": "https://x.com/thsottiaux/status/2113770862860222611",
+    "tweetCreatedAt": "Fri Oct 23 23:13:40 +0000 2026",
+    "fetchedVia": "fxtwitter_api (scripts/x_fetcher.py)",
+    "fetchedAt": "2026-10-24T20:35:00+05:30",
+    "mediaNote": "该推文无附带图片/视频素材 (已如实核实, 未使用任何替代或编造素材); 互动数据为抓取时点真实值"
+  },
+  "scenes": [
+    {
+      "id": "scene_01",
+      "type": "MinimalHeadline",
+      "title": "一条推文，CLI 用量翻倍",
+      "text": "OpenAI 的 Codex 负责人 Tibo 发了条例行更新，看起来平平无奇，但老司机们注意到一个数字：命令行工具的使用量，翻了两倍。",
+      "category": "AI 前线 · X 动态",
+      "highlightWords": ["翻了两倍"],
+      "estimatedDuration": 11
+    },
+    {
+      "id": "scene_02",
+      "type": "TweetEmbed",
+      "title": "Tibo 原帖",
+      "text": "推文里他列了四项更新：可复用的提示词预设、行内的模型与权限设置、企业级 MCP 登录；还修复了长会话恢复失败，新增了 Windows 企业代理认证。",
+      "tweet": {
+        "authorName": "Tibo",
+        "authorHandle": "@thsottiaux",
+        "avatarUrl": "https://pbs.twimg.com/profile_images/2093807917833281537/2yBgpwVV_200x200.jpg",
+        "isVerified": false,
+        "content": "On codex cli updates. We've added reusable prompt presets, inline model and permission settings, and enterprise MCP sign-in. We've also fixed failures when resuming long sessions and added Windows corporate-proxy authentication.\n\nSurprisingly the CLI has grown 2X in usage since devday.",
+        "highlightWords": ["codex cli", "2X"],
+        "timeAgo": "15h",
+        "metrics": {
+          "replies": "199",
+          "retweets": "28",
+          "likes": "1573",
+          "views": "385704"
+        },
+        "source": "fxtwitter_api"
+      },
+      "estimatedDuration": 14
+    },
+    {
+      "id": "scene_03",
+      "type": "BinaryBento",
+      "title": "刀刀见血的更新",
+      "text": "对重度用户来说，这些更新刀刀见血：提示词预设消灭重复输入，企业登录和代理认证打通公司内网，长会话修复救回了 Agent 的长任务。",
+      "binaryBento": {
+        "leftCard": { "title": "开发者要的", "desc": "提示词预设 · 行内模型与权限设置 · 企业 MCP 登录 · Windows 代理认证" },
+        "rightCard": { "title": "市场给的答案", "desc": "CLI 用量 2X：开发者正在回到命令行" }
+      },
+      "estimatedDuration": 13
+    },
+    {
+      "id": "scene_04",
+      "type": "MinimalHeadline",
+      "title": "工具会过时，工作流不会",
+      "text": "界面来来去去，能把任务交给机器跑完的工作流，才是真正的护城河。关注我，持续追踪 AI 工程一线。",
+      "category": "总结",
+      "highlightWords": ["工作流"],
+      "estimatedDuration": 8
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "id": "scene_02",
+  "type": "TweetEmbed",
+  "title": "Tibo 权威推文实证",
+  "text": "On codex cli updates. We've added reusable prompt presets, inline model and permission settings, and enterprise MCP sign",
+  "tweet": {
+    "authorName": "Tibo",
+    "authorHandle": "@thsottiaux",
+    "avatarUrl": "https://pbs.twimg.com/profile_images/2093807917833281537/2yBgpwVV_200x200.jpg",
+    "isVerified": false,
+    "content": "On codex cli updates. We've added reusable prompt presets, inline model and permission settings, and enterprise MCP sign-in. We've also fixed failures when resuming long sessions and added Windows corporate-proxy authentication.\n\nSurprisingly the CLI has grown 2X in usage since devday.",
+    "highlightWords": [
+      "codex",
+      "updates",
+      "added"
+    ],
+    "subtitle": "",
+    "timeAgo": "15h",
+    "metrics": {
+      "replies": "199",
+      "retweets": "28",
+      "likes": "1573",
+      "views": "385704"
+    },
+    "source": "fxtwitter_api"
+  }
+}
