@@ -7,7 +7,7 @@ import { MetricComparison, MetricCategory } from './MetricComparison';
 import { ProceduralBackground } from './ProceduralBackground';
 import { CinematicHeroScene } from './CinematicHeroScene';
 import { getTheme, ThemeName, ThemeConfig, safeColorWithAlpha } from '../styles/theme';
-import { TechNewsShortsScene, TweetEmbedCardProps, BinaryBentoCardProps, TweetMetrics, ProtocolStackTower, ProtocolTowerProps, PacketAssemblyPipeline, PacketAssemblyProps, RouterPacketInspection, RouterInspectionProps, WeChatMobileMockup, WeChatMobileProps, MathFormulaScene, MathFormulaProps, SequenceDiagramScene, SequenceDiagramProps, IdeWindowScene, IdeWindowProps, AsciicastPlayer, AsciicastProps, CommentThreadScene, CommentThreadProps, TrendingRankCard, TrendingRankProps } from './shorts';
+import { TechNewsShortsScene, TweetEmbedCardProps, BinaryBentoCardProps, TweetMetrics, ProtocolStackTower, ProtocolTowerProps, PacketAssemblyPipeline, PacketAssemblyProps, RouterPacketInspection, RouterInspectionProps, WeChatMobileMockup, WeChatMobileProps, MathFormulaScene, MathFormulaProps, SequenceDiagramScene, SequenceDiagramProps, IdeWindowScene, IdeWindowProps, AsciicastPlayer, AsciicastProps, CommentThreadScene, CommentThreadProps, TrendingRankCard, TrendingRankProps, HookCounterScene, HookCounterProps } from './shorts';
 import { WebBrowserMockupScene } from './shorts/WebBrowserMockupScene';
 import { PinoutStream, PinoutStreamProps } from './PinoutStream';
 
@@ -52,6 +52,7 @@ export interface SceneMeta {
   asciicast?: AsciicastProps;
   commentThread?: CommentThreadProps;
   trending?: TrendingRankProps;
+  hookCounter?: HookCounterProps;
   inverted?: boolean;
   category?: string;
   highlightWords?: string[];
@@ -221,6 +222,21 @@ export const UniversalScene: React.FC<{ scene: SceneMeta }> = ({ scene }) => {
     );
   }
 
+  if (scene.type === 'HookCounter' || Boolean(scene.hookCounter)) {
+    return (
+      <HookCounterScene
+        bigText={scene.hookCounter?.bigText || ''}
+        title={scene.hookCounter?.title || scene.title || ''}
+        badge={scene.hookCounter?.badge}
+        progress={scene.hookCounter?.progress}
+        accent={scene.hookCounter?.accent}
+        category={scene.hookCounter?.category || scene.category}
+        kicker={scene.hookCounter?.kicker}
+        theme={theme}
+      />
+    );
+  }
+
   if (scene.type === 'CommentThread' || Boolean(scene.commentThread)) {
     return (
       <CommentThreadScene
@@ -248,7 +264,7 @@ export const UniversalScene: React.FC<{ scene: SceneMeta }> = ({ scene }) => {
 
   // 若分镜声明为 CinematicHero 或非特异组件类型且配置了 heroImage/heroVideo/videoPath，优先光栅化电影级 2.5D 原画或动态视频流
   const hasVisualMedia = Boolean(scene.heroImage || scene.heroVideo || scene.videoPath);
-  const isDedicatedNonHeroType = ['ArchitectureTopology', 'TopologyFlow', 'MetricComparison', 'MetricChart', 'TerminalWindow', 'ProtocolStackTower', 'PacketAssemblyPipeline', 'RouterPacketInspection', 'WeChatMobileMockup', 'MathFormula', 'SequenceDiagram', 'PinoutStream', 'IdeWindow', 'Asciicast', 'CommentThread', 'TrendingRank'].includes(scene.type || '');
+  const isDedicatedNonHeroType = ['ArchitectureTopology', 'TopologyFlow', 'MetricComparison', 'MetricChart', 'TerminalWindow', 'ProtocolStackTower', 'PacketAssemblyPipeline', 'RouterPacketInspection', 'WeChatMobileMockup', 'MathFormula', 'SequenceDiagram', 'PinoutStream', 'IdeWindow', 'Asciicast', 'CommentThread', 'TrendingRank', 'HookCounter'].includes(scene.type || '');
   if (scene.type === 'CinematicHero' || (!isDedicatedNonHeroType && hasVisualMedia)) {
     return (
       <CinematicHeroScene

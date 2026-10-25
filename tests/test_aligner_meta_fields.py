@@ -45,6 +45,7 @@ class TestVisualMetaFields(unittest.TestCase):
             "asciicast": "AsciicastPlayer (终端回放)",
             "commentThread": "CommentThreadScene (评论串)",
             "trending": "TrendingRankCard (热点榜)",
+            "hookCounter": "HookCounterScene (黄金三秒钩子)",
         }
         for field, desc in expected.items():
             self.assertIn(field, VISUAL_META_FIELDS, f"W7-8 嵌套配置未登记: {field} ({desc})")

@@ -45,3 +45,6 @@ export type { CommentThreadProps, CommentItem } from './CommentThreadScene';
 
 export { TrendingRankCard } from './TrendingRankCard';
 export type { TrendingRankProps } from './TrendingRankCard';
+
+export { HookCounterScene } from './HookCounterScene';
+export type { HookCounterProps } from './HookCounterScene';

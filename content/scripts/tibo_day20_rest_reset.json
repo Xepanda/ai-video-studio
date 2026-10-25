@@ -1,7 +1,7 @@
 {
   "project": "tibo_day20_rest_reset",
   "title": "连更十九天，他今天只发了四个字",
-  "theme": "linear-graphite",
+  "theme": "editorial-paper-light",
   "engine": "edge_tts",
   "voice": "zh-CN-YunxiNeural",
   "fps": 30,
@@ -26,21 +26,30 @@
   "scenes": [
     {
       "id": "scene_01",
-      "type": "MinimalHeadline",
-      "title": "连更十九天，他今天只发了四个字",
-      "text": "连更十九天之后，OpenAI 的 Tibo 今天只发了四个字：休息，然后重置。没有新功能，没有新模型，全网都在等的更新，是一次彻底的反套路。",
+      "type": "HookCounter",
+      "title": "连更 19 天后，他只发了 4 个字",
+      "text": "连更十九天之后，他今天只发了四个字。",
       "category": "AI 前线 · X 动态",
-      "highlightWords": [
-        "休息",
-        "重置"
-      ],
-      "estimatedDuration": 11
+      "hookCounter": {
+        "bigText": "4 个字",
+        "title": "连更 19 天后，他只写了 4 个字",
+        "badge": "3 秒钩子",
+        "progress": {
+          "current": 20,
+          "total": 28,
+          "label": "28 天挑战进度"
+        },
+        "accent": "#e11d48",
+        "kicker": "Day 20/ Rest and reset —— 全网等更新，他先下了班",
+        "category": "AI 前线 · X 动态"
+      },
+      "estimatedDuration": 4
     },
     {
       "id": "scene_02",
       "type": "TweetEmbed",
       "title": "Day 20 原帖",
-      "text": "这就是他的第二十天更新，短得不可思议。三十秒后，他又在自己帖子下面补了一句：重置会在太平洋时间午夜之前生效。说好的大动作，原来是一次深呼吸。",
+      "text": "原帖就这么短。三十秒后他又补了一句：重置会在太平洋时间午夜之前生效。说好的大动作，原来是一次深呼吸。",
       "tweet": {
         "authorName": "Tibo",
         "authorHandle": "@thsottiaux",
@@ -159,6 +168,7 @@
     {
       "id": "scene_06",
       "type": "MinimalHeadline",
+      "inverted": true,
       "title": "工具是工具，人是人",
       "text": "还有网友说，希望挑战结束的时候别太舍不得。这个占据全 X 主页访问量榜首的人，恰恰最清楚什么时候该下线。关注我，看见更多 AI 一线的人情味。",
       "category": "总结",

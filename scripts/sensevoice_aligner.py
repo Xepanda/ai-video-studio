@@ -38,7 +38,7 @@ VISUAL_META_FIELDS = [
     "wechat", "protocolTower", "packetAssembly", "routerInspection",
     # W7-8 组件族嵌套配置 (学科可视化 / 工程演示 / 热点互动)
     "mathFormula", "sequenceDiagram", "pinoutStream",
-    "ide", "asciicast", "commentThread", "trending",
+    "ide", "asciicast", "commentThread", "trending", "hookCounter",
     "footage", "video", "src", "mode",
 ]
 

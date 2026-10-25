@@ -116,6 +116,10 @@ def get_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no_master_audio", action="store_true", default=False, help="禁用移动端人声广播母带增益优化")
     parser.add_argument("--force", "--force_audio", dest="force_audio", action="store_true", default=False, help="强制重新生成所有分镜音频，忽略 MD5 缓存")
     parser.add_argument("--no_master_video", action="store_true", default=False, help="禁用成品视频容器级音频母带标准化")
+    parser.add_argument("--platform", type=str, default="",
+                        help="成品视频响度平台预设 (web=-14 / short_video=-11 / phone_social=-10.5 / broadcast=-23)")
+    parser.add_argument("--master-profile", type=str, default="",
+                        help="母带链档案 (default / phone_social 手机外放冲击档)")
     parser.add_argument("--concurrency", type=int, default=4, help="Remotion 并发渲染进程数")
     return parser
 
@@ -204,6 +208,8 @@ def main():
                     run_step(
                         f"成品视频音轨平台响度标准化 (默认 -14 LUFS / -1.5 dBTP): {os.path.basename(mp4_abs)}",
                         [PYTHON_EXE, master_script, "--video", mp4_abs]
+                        + (["--platform", args.platform] if args.platform else [])
+                        + (["--profile", args.master_profile] if args.master_profile else [])
                     )
                 else:
                     print(f"⚠️ [WARN] 目标成片不存在，跳过母带处理: {mp4_abs}")
