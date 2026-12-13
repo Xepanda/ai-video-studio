@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+tests/test_llm_client.py
+scripts/utils/llm_client.py 单元测试 (完全离线, 注入伪 session, 零网络):
+
+1. 正常返回 (chat / chat_json 含 ```json 围栏剥离)
+2. HTTP 非 2xx -> LLMError (携带状态码与响应摘要)
+3. 非法 JSON -> LLMError
+4. 响应缺少 choices -> LLMError (回归: 修复前此处抛 NameError)
+5. 自定义 base_url (含环境变量 AVS_LLM_BASE_URL / AVS_LLM_MODEL 覆盖与尾斜杠归一)
+6. 未配置 API Key / 网络异常 / 空内容等边界
+"""
+
+import os
+import sys
+import unittest
+from unittest import mock
+
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPTS_DIR = os.path.join(PROJECT_ROOT, "scripts")
+for _p in (PROJECT_ROOT, SCRIPTS_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from utils.llm_client import (  # noqa: E402
+    LLMClient,
+    LLMError,
+    DEFAULT_BASE_URL,
+    DEFAULT_MODEL,
+    _TEXT_EXCERPT_LEN,
+)
+
+
+class FakeResponse:
+    """最小 requests.Response 替身: 仅暴露 status_code / text / json()。"""
+
+    def __init__(self, status_code=200, payload=None, text=None, json_error=None):
+        self.status_code = status_code
+        self._payload = payload
+        self._json_error = json_error
+        self.text = text if text is not None else (
+            "" if payload is None else str(payload)
+        )
+
+    def json(self):
+        if self._json_error is not None:
+            raise self._json_error
+        return self._payload
+
+
+class FakeSession:
+    """记录调用参数的伪 session, 按队列返回预置响应或抛异常。"""
+
+    def __init__(self, responses=None, raise_error=None):
+        self._responses = list(responses or [])
+        self._raise_error = raise_error
+        self.calls = []
+
+    def post(self, url, headers=None, json=None, timeout=None):
+        self.calls.append(
+            {"url": url, "headers": headers, "json": json, "timeout": timeout}
+        )
+        if self._raise_error is not None:
+            raise self._raise_error
+        if not self._responses:
+            raise AssertionError("FakeSession 响应队列已空")
+        return self._responses.pop(0)
+
+
+def ok_payload(content="你好，这是模型输出"):
+    return {
+        "id": "chatcmpl-test",
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": content}}],
+    }
+
+
+def make_client(session, **kwargs):
+    kwargs.setdefault("api_key", "test-key-not-real")
+    kwargs.setdefault("base_url", "http://127.0.0.1:8788/v1")
+    kwargs.setdefault("model", "local-test-model")
+    return LLMClient(session=session, **kwargs)
+
+
+class TestChatHappyPath(unittest.TestCase):
+
+    def test_chat_returns_content_and_posts_expected_request(self):
+        session = FakeSession([FakeResponse(200, ok_payload("你好"))])
+        client = make_client(session)
+
+        self.assertEqual(client.chat([{"role": "user", "content": "hi"}]), "你好")
+
+        self.assertEqual(len(session.calls), 1)
+        call = session.calls[0]
+        self.assertEqual(call["url"], "http://127.0.0.1:8788/v1/chat/completions")
+        self.assertEqual(call["headers"]["Authorization"], "Bearer test-key-not-real")
+        self.assertEqual(call["json"]["model"], "local-test-model")
+        self.assertEqual(call["json"]["messages"], [{"role": "user", "content": "hi"}])
+        self.assertEqual(call["timeout"], client.timeout)
+
+    def test_chat_json_plain_and_fenced(self):
+        session = FakeSession([
+            FakeResponse(200, ok_payload('{"a": 1}')),
+            FakeResponse(200, ok_payload('```json\n{"b": 2}\n```')),
+        ])
+        client = make_client(session)
+
+        self.assertEqual(client.chat_json([{"role": "user", "content": "x"}]), {"a": 1})
+        self.assertEqual(client.chat_json([{"role": "user", "content": "x"}]), {"b": 2})
+
+
+class TestErrorPaths(unittest.TestCase):
+
+    def test_http_non_2xx_raises_llm_error_with_status_and_excerpt(self):
+        long_body = "x" * (_TEXT_EXCERPT_LEN + 500)
+        session = FakeSession([FakeResponse(429, text=long_body)])
+        client = make_client(session)
+
+        with self.assertRaises(LLMError) as ctx:
+            client.chat([{"role": "user", "content": "hi"}])
+        msg = str(ctx.exception)
+        self.assertIn("429", msg)
+        # 摘要截断到 _TEXT_EXCERPT_LEN, 不刷屏
+        self.assertIn("x" * 50, msg)
+        self.assertLess(len(msg), _TEXT_EXCERPT_LEN + 100)
+
+    def test_invalid_json_raises_llm_error(self):
+        session = FakeSession([
+            FakeResponse(200, json_error=ValueError("Expecting value: line 1 column 1")),
+        ])
+        client = make_client(session)
+
+        with self.assertRaises(LLMError) as ctx:
+            client.chat([{"role": "user", "content": "hi"}])
+        self.assertIn("JSON", str(ctx.exception))
+
+    def test_missing_choices_raises_llm_error_not_name_error(self):
+        """回归用例: 修复前此处引用未定义常量 _ERROR_BODY_EXCERPT, 抛 NameError。"""
+        session = FakeSession([
+            FakeResponse(200, {"id": "x", "object": "chat.completion"}),
+        ])
+        client = make_client(session)
+
+        try:
+            client.chat([{"role": "user", "content": "hi"}])
+        except NameError as e:  # pragma: no cover - 缺陷回归时直接失败
+            self.fail(f"缺少 choices 时抛出了 NameError 而非 LLMError: {e}")
+        except LLMError as e:
+            self.assertIn("choices", str(e))
+        else:  # pragma: no cover
+            self.fail("缺少 choices 时未抛出 LLMError")
+
+    def test_empty_choices_list_raises_llm_error(self):
+        session = FakeSession([FakeResponse(200, {"choices": []})])
+        client = make_client(session)
+        with self.assertRaises(LLMError):
+            client.chat([{"role": "user", "content": "hi"}])
+
+    def test_non_dict_payload_raises_llm_error(self):
+        session = FakeSession([FakeResponse(200, ["not-a-dict"])])
+        client = make_client(session)
+        with self.assertRaises(LLMError):
+            client.chat([{"role": "user", "content": "hi"}])
+
+    def test_missing_message_content_raises_llm_error(self):
+        session = FakeSession([FakeResponse(200, {"choices": [{"index": 0}]})])
+        client = make_client(session)
+        with self.assertRaises(LLMError) as ctx:
+            client.chat([{"role": "user", "content": "hi"}])
+        self.assertIn("content", str(ctx.exception))
+
+    def test_empty_content_rejected(self):
+        session = FakeSession([FakeResponse(200, ok_payload("   "))])
+        client = make_client(session)
+        with self.assertRaises(LLMError):
+            client.chat([{"role": "user", "content": "hi"}])
+
+    def test_chat_json_invalid_body_raises_llm_error(self):
+        session = FakeSession([FakeResponse(200, ok_payload("这不是 JSON"))])
+        client = make_client(session)
+        with self.assertRaises(LLMError) as ctx:
+            client.chat_json([{"role": "user", "content": "hi"}])
+        self.assertIn("JSON", str(ctx.exception))
+
+    def test_network_exception_converged_to_llm_error(self):
+        session = FakeSession(raise_error=ConnectionError("connection refused"))
+        client = make_client(session)
+        with self.assertRaises(LLMError) as ctx:
+            client.chat([{"role": "user", "content": "hi"}])
+        self.assertIn("connection refused", str(ctx.exception))
+
+    def test_missing_api_key_refused_without_network_call(self):
+        session = FakeSession([FakeResponse(200, ok_payload())])
+        client = make_client(session, api_key="")
+        with self.assertRaises(LLMError) as ctx:
+            client.chat([{"role": "user", "content": "hi"}])
+        self.assertIn("AVS_LLM_API_KEY", str(ctx.exception))
+        self.assertEqual(session.calls, [])  # 绝不发起请求
+
+
+class TestBaseUrlAndEnvConfig(unittest.TestCase):
+
+    def test_custom_base_url_trailing_slash_normalized(self):
+        session = FakeSession([FakeResponse(200, ok_payload("ok"))])
+        client = make_client(session, base_url="http://127.0.0.1:8788/v1/")
+
+        self.assertEqual(client.base_url, "http://127.0.0.1:8788/v1")
+        client.chat([{"role": "user", "content": "hi"}])
+        self.assertEqual(
+            session.calls[0]["url"], "http://127.0.0.1:8788/v1/chat/completions"
+        )
+
+    def test_env_vars_configure_endpoint(self):
+        env = {
+            "AVS_LLM_API_KEY": "env-key",
+            "AVS_LLM_BASE_URL": "http://127.0.0.1:8788/v1",
+            "AVS_LLM_MODEL": "env-model",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            session = FakeSession([FakeResponse(200, ok_payload("ok"))])
+            client = LLMClient(session=session)
+
+            self.assertEqual(client.api_key, "env-key")
+            self.assertEqual(client.base_url, "http://127.0.0.1:8788/v1")
+            self.assertEqual(client.model, "env-model")
+
+            client.chat([{"role": "user", "content": "hi"}])
+            self.assertEqual(
+                session.calls[0]["url"], "http://127.0.0.1:8788/v1/chat/completions"
+            )
+            self.assertEqual(session.calls[0]["json"]["model"], "env-model")
+
+    def test_explicit_args_override_env_vars(self):
+        env = {
+            "AVS_LLM_API_KEY": "env-key",
+            "AVS_LLM_BASE_URL": "http://env-host:1234/v1",
+            "AVS_LLM_MODEL": "env-model",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            client = LLMClient(
+                api_key="arg-key",
+                base_url="http://arg-host:9999/v1",
+                model="arg-model",
+                timeout=7,
+                session=FakeSession(),
+            )
+            self.assertEqual(client.api_key, "arg-key")
+            self.assertEqual(client.base_url, "http://arg-host:9999/v1")
+            self.assertEqual(client.model, "arg-model")
+            self.assertEqual(client.timeout, 7)
+
+    def test_defaults_when_env_absent(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            client = LLMClient(session=FakeSession())
+            self.assertEqual(client.base_url, DEFAULT_BASE_URL)
+            self.assertEqual(client.model, DEFAULT_MODEL)
+            self.assertEqual(client.api_key, "")
+
+
+if __name__ == "__main__":
+    unittest.main()

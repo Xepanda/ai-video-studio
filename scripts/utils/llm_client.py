@@ -107,7 +107,7 @@ class LLMClient:
             raise LLMError(f"LLM 响应 JSON 解析失败: {e}")
 
         if not isinstance(data, dict) or not isinstance(data.get("choices"), list) or not data["choices"]:
-            raise LLMError(f"LLM 响应结构不符预期 (缺少 choices): {str(data)[:_ERROR_BODY_EXCERPT]}")
+            raise LLMError(f"LLM 响应结构不符预期 (缺少 choices): {str(data)[:_TEXT_EXCERPT_LEN]}")
         return data
 
     # -- 公开 API -----------------------------------------------------------
