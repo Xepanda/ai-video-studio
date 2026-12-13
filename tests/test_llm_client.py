@@ -17,6 +17,7 @@ scripts/utils/llm_client.py 单元测试 (完全离线, 注入伪 session, 零�
 import os
 import sys
 import json
+import traceback
 import unittest
 from unittest import mock
 
@@ -137,7 +138,7 @@ class TestErrorPaths(unittest.TestCase):
 
     def test_http_error_reports_only_whitelisted_metadata(self):
         payload = {
-            "error": {"type": "rate_limit_exceeded", "code": "429", "message": "slow down"},
+            "error": {"type": "rate_limit_exceeded", "code": "insufficient_quota", "message": "slow down"},
             "request_id": "req-abc",
         }
         session = FakeSession([FakeResponse(429, payload)])
@@ -148,13 +149,33 @@ class TestErrorPaths(unittest.TestCase):
         msg = str(ctx.exception)
         self.assertIn("status=429", msg)
         self.assertIn("error.type=rate_limit_exceeded", msg)
-        self.assertIn("error.code=429", msg)
+        self.assertIn("error.code=insufficient_quota", msg)
         self.assertIn("root_type=dict", msg)
         # 第 2 轮收口: 顶层键名本身可能就是回显密钥, 一律不输出
         self.assertNotIn("top_level_keys", msg)
         self.assertNotIn("request_id", msg)
         self.assertNotIn("req-abc", msg)
         self.assertNotIn("slow down", msg)
+
+    def test_http_error_unknown_enum_values_dropped(self):
+        """P1-2 回归: error.type / error.code 不在已知白名单内时一律丢弃 (即使形如标识符)。"""
+        payload = {
+            "error": {
+                "type": "someVendorCustomType",
+                "code": "429",
+                "message": "slow down",
+            }
+        }
+        session = FakeSession([FakeResponse(429, payload)])
+        client = make_client(session)
+
+        with self.assertRaises(LLMError) as ctx:
+            client.chat([{"role": "user", "content": "hi"}])
+        msg = str(ctx.exception)
+        self.assertIn("status=429", msg)
+        self.assertNotIn("error.type=", msg)
+        self.assertNotIn("error.code=", msg)
+        self.assertNotIn("someVendorCustomType", msg)
 
     def test_http_error_redacts_echoed_api_key_in_body(self):
         """P1 回归: 上游 4xx 回显 Authorization/API Key 时不得透传到异常文本。"""
@@ -410,6 +431,76 @@ class TestOpaqueKeyNeverLeaks(unittest.TestCase):
         self.assertIn("JSON", msg)
         self.assertIn("body_length=", msg)
         self._assert_no_marker(msg, extra_forbidden=("upstream said",))
+
+    def test_7_marker_never_leaks_via_traceback_of_connection_error(self):
+        """P1-1 回归: 网络层异常 str(e) 含标记时, 完整 traceback 堆栈文本也不得含标记。"""
+        err = ConnectionError(
+            f"Failed to reach http://127.0.0.1:8788/v1?api_key={self.MARKER}"
+        )
+        session = FakeSession(raise_error=err)
+        client = self._client(session)
+
+        try:
+            client.chat([{"role": "user", "content": "hi"}])
+            self.fail("未抛出 LLMError")  # pragma: no cover
+        except LLMError as e:
+            self.assertIn("ConnectionError", str(e))
+            self.assertIsNone(e.__cause__)
+            self.assertIsNone(e.__context__)
+            self._assert_no_marker(
+                traceback.format_exc(),
+                extra_forbidden=("Failed to reach", "127.0.0.1"),
+            )
+
+    def test_8_marker_never_leaks_via_traceback_of_value_error(self):
+        """P1-1 回归: JSON 解析 / chat_json 抛 ValueError 时, 完整堆栈文本也不得含标记。"""
+        session = FakeSession([
+            FakeResponse(200, json_error=ValueError(f"bad json near {self.MARKER}")),
+            FakeResponse(200, ok_payload(f'{{"token": "{self.MARKER}", broken')),
+        ])
+        client = self._client(session)
+
+        try:
+            client.chat([{"role": "user", "content": "hi"}])
+            self.fail("未抛出 LLMError")  # pragma: no cover
+        except LLMError as e:
+            self.assertIn("JSON", str(e))
+            self.assertIsNone(e.__cause__)
+            self.assertIsNone(e.__context__)
+            self._assert_no_marker(traceback.format_exc(), extra_forbidden=("bad json near",))
+
+        try:
+            client.chat_json([{"role": "user", "content": "hi"}])
+            self.fail("未抛出 LLMError")  # pragma: no cover
+        except LLMError as e:
+            self.assertIn("JSON", str(e))
+            self.assertIn("text_length=", str(e))
+            self.assertIsNone(e.__cause__)
+            self.assertIsNone(e.__context__)
+            self._assert_no_marker(traceback.format_exc(), extra_forbidden=("broken",))
+
+    def test_9_third_party_marker_in_401_error_code_never_leaks(self):
+        """P1-2 回归: 401 响应把第三方无前缀标记塞进 error.code, 白名单外一律丢弃。"""
+        third_party = "thirdPartyOpaqueMarker13579"
+        payload = {
+            "error": {
+                "type": "authentication_error",
+                "code": third_party,
+                "message": f"invalid key {third_party}",
+            }
+        }
+        session = FakeSession([FakeResponse(401, payload)])
+        client = self._client(session)
+
+        with self.assertRaises(LLMError) as ctx:
+            client.chat([{"role": "user", "content": "hi"}])
+        msg = str(ctx.exception)
+        self.assertIn("status=401", msg)
+        self.assertIn("error.type=authentication_error", msg)
+        self.assertNotIn("error.code=", msg)
+        self.assertNotIn(third_party, msg)
+        self.assertNotIn(third_party.lower(), msg.lower())
+        self._assert_no_marker(msg, extra_forbidden=("invalid key",))
 
 
 class TestBaseUrlAndEnvConfig(unittest.TestCase):

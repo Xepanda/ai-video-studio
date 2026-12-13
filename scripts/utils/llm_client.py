@@ -46,6 +46,29 @@ _REDACTION_MASK = "<已脱敏>"
 # 白名单枚举值的合法形态: 纯标识 (如 rate_limit_exceeded / invalid_api_key)
 _ENUM_VALUE_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,48}$")
 
+# 已知常见 OpenAI/API 错误码/类型白名单 (严格匹配, 封闭集合):
+# 只有落在此集合内的 error.type / error.code 才会被带出, 任何未知值一律丢弃,
+# 杜绝上游在 error.code 里塞入自由文本 (如第三方无前缀密钥标记) 被原样回显。
+_KNOWN_ERROR_ENUMS = frozenset({
+    "invalid_request_error",
+    "authentication_error",
+    "permission_error",
+    "rate_limit_error",
+    "server_error",
+    "api_error",
+    "invalid_api_key",
+    "insufficient_quota",
+    "model_not_found",
+    "context_length_exceeded",
+    "rate_limit_exceeded",
+    "bad_request",
+    "unauthorized",
+    "forbidden",
+    "not_found",
+    "internal_error",
+    "service_unavailable",
+})
+
 # 按字面量兜底抹除密钥的最小长度 (过短的字面量替换会误伤正常文案)
 _MIN_LITERAL_SECRET_LEN = 6
 _REDACTION_PATTERNS = (
@@ -107,15 +130,19 @@ def _root_type_name(data: Any) -> str:
 
 
 def _safe_enum_value(value: Any, api_key: str = "") -> Optional[str]:
-    """仅当值符合纯标识格式且不涉及当前密钥时返回, 否则丢弃。
+    """仅当值属于已知错误码/类型白名单集合时返回, 否则丢弃。
 
-    白名单目的: 只保留 `rate_limit_exceeded` / `invalid_api_key` 这类短枚举,
+    白名单目的: 只保留 `rate_limit_exceeded` / `invalid_api_key` 这类已知短枚举,
     杜绝上游把自由文本 (含回显的凭证或用户数据) 塞进 error.type / error.code。
+    严格枚举匹配: 任何不在 _KNOWN_ERROR_ENUMS 内的值一律返回 None (归类为未知),
+    即使它符合标识符字符形态 (如第三方无前缀密钥标记 customOpaqueMarker987654)。
     """
     if not isinstance(value, str):
         return None
     candidate = value.strip()
     if not _ENUM_VALUE_RE.match(candidate):
+        return None
+    if candidate not in _KNOWN_ERROR_ENUMS:
         return None
     if api_key and (api_key in candidate or api_key.lower() in candidate.lower()):
         return None
@@ -214,8 +241,14 @@ class LLMClient:
             )
 
     def _raise_safe(self, message: str) -> None:
-        """统一出口: 抛出前对消息做兜底字面量掩码, 确保永不含实例当前密钥。"""
-        raise LLMError(_mask_literal(message, (self.api_key,)))
+        """统一出口: 抛出前对消息做兜底字面量掩码, 确保永不含实例当前密钥。
+
+        `from None` 切断隐式异常链 (__context__/__cause__): 底层 ConnectionError /
+        ValueError / JSONDecodeError 的 str(e) 可能携带 URL / 请求头 / 响应体回显的
+        敏感标记, 若保留异常链, traceback.format_exc() 的完整堆栈文本会再次泄漏。
+        各调用点均已把 raise 移出 except 块, 使 __context__ 真正为 None。
+        """
+        raise LLMError(_mask_literal(message, (self.api_key,))) from None
 
     def _post_chat_completions(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """POST {base_url}/chat/completions, 返回响应 JSON; 任何失败显式 LLMError。"""
@@ -226,11 +259,15 @@ class LLMClient:
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
         }
+        network_error: Optional[str] = None
         try:
             resp = session.post(url, headers=headers, json=payload, timeout=self.timeout)
         except Exception as e:  # noqa: BLE001 - 网络层异常统一收敛为 LLMError
             # 安全要求: 只输出异常类名; str(e) 可能携带完整 URL / 请求头回显
-            self._raise_safe(f"LLM 网络请求失败: {type(e).__name__}")
+            network_error = f"LLM 网络请求失败: {type(e).__name__}"
+        if network_error is not None:
+            # 在 except 块之外抛出, 避免底层异常被挂到 LLMError.__context__
+            self._raise_safe(network_error)
 
         status = getattr(resp, "status_code", None)
         if status is not None and not (200 <= int(status) < 300):
@@ -238,14 +275,18 @@ class LLMClient:
             # 只输出状态码/长度/根类型与白名单枚举等固定受控字段。
             self._raise_safe(f"LLM HTTP 错误: {_safe_error_metadata(resp, self.api_key)}")
 
+        data: Any = None
+        json_error: Optional[str] = None
         try:
             data = resp.json()
         except Exception as e:  # noqa: BLE001
             # 安全要求: 只输出异常类名与响应长度, 不截取任何原始响应文本片段
-            self._raise_safe(
+            json_error = (
                 "LLM 响应 JSON 解析失败: "
                 f"{type(e).__name__}; {_response_length_note(resp)}"
             )
+        if json_error is not None:
+            self._raise_safe(json_error)
 
         if not isinstance(data, dict) or not isinstance(data.get("choices"), list) or not data["choices"]:
             self._raise_safe(
@@ -270,11 +311,15 @@ class LLMClient:
             "max_tokens": max_tokens,
         }
         data = self._post_chat_completions(payload)
+        content: Any = None
+        content_error: Optional[str] = None
         try:
             content = data["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError) as e:
             # 安全要求: 只输出异常类名, 不回显响应结构内容
-            self._raise_safe(f"LLM 响应缺少 message.content: {type(e).__name__}")
+            content_error = f"LLM 响应缺少 message.content: {type(e).__name__}"
+        if content_error is not None:
+            self._raise_safe(content_error)
         if not isinstance(content, str) or not content.strip():
             raise LLMError("LLM 返回内容为空 (拒绝将空输出当作有效生成结果)")
         return content
@@ -299,13 +344,18 @@ class LLMClient:
             if lines and lines[-1].strip() == "```":
                 lines = lines[:-1]
             text = "\n".join(lines).strip()
+        parse_error: Optional[str] = None
+        parsed: Any = None
         try:
-            return json.loads(text)
+            parsed = json.loads(text)
         except ValueError as e:
             # 安全要求: 绝不截取拼接模型输出的原始文本片段 (可能含凭证/用户数据)
-            self._raise_safe(
+            parse_error = (
                 f"LLM 输出不是合法 JSON: {type(e).__name__}; text_length={len(text)}"
             )
+        if parse_error is not None:
+            self._raise_safe(parse_error)
+        return parsed
 
 
 def now_iso() -> str:
