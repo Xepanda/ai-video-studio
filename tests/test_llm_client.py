@@ -5,15 +5,17 @@ tests/test_llm_client.py
 scripts/utils/llm_client.py 单元测试 (完全离线, 注入伪 session, 零网络):
 
 1. 正常返回 (chat / chat_json 含 ```json 围栏剥离)
-2. HTTP 非 2xx -> LLMError (携带状态码与响应摘要)
+2. HTTP 非 2xx -> LLMError (仅安全诊断元数据: 状态码/错误类别/顶层键名/长度)
 3. 非法 JSON -> LLMError
 4. 响应缺少 choices -> LLMError (回归: 修复前此处抛 NameError)
 5. 自定义 base_url (含环境变量 AVS_LLM_BASE_URL / AVS_LLM_MODEL 覆盖与尾斜杠归一)
 6. 未配置 API Key / 网络异常 / 空内容等边界
+7. 错误信息脱敏 (P1 安全回归: 响应体回显的 sk-* / Bearer 凭证不得透传)
 """
 
 import os
 import sys
+import json
 import unittest
 from unittest import mock
 
@@ -33,7 +35,11 @@ from utils.llm_client import (  # noqa: E402
 
 
 class FakeResponse:
-    """最小 requests.Response 替身: 仅暴露 status_code / text / json()。"""
+    """最小 requests.Response 替身: 仅暴露 status_code / text / json()。
+
+    与真实 requests 保持一致: 只给 text 时 json() 会尝试解析该文本 (解析失败抛
+    ValueError), 从而忠实覆盖"错误响应体是 JSON / 是纯文本"两种上游形态。
+    """
 
     def __init__(self, status_code=200, payload=None, text=None, json_error=None):
         self.status_code = status_code
@@ -46,6 +52,9 @@ class FakeResponse:
     def json(self):
         if self._json_error is not None:
             raise self._json_error
+        if self._payload is None:
+            # 无预置 payload 时按 requests 语义解析 text
+            return json.loads(self.text)
         return self._payload
 
 
@@ -111,7 +120,7 @@ class TestChatHappyPath(unittest.TestCase):
 
 class TestErrorPaths(unittest.TestCase):
 
-    def test_http_non_2xx_raises_llm_error_with_status_and_excerpt(self):
+    def test_http_non_2xx_raises_llm_error_with_status_and_metadata(self):
         long_body = "x" * (_TEXT_EXCERPT_LEN + 500)
         session = FakeSession([FakeResponse(429, text=long_body)])
         client = make_client(session)
@@ -120,9 +129,99 @@ class TestErrorPaths(unittest.TestCase):
             client.chat([{"role": "user", "content": "hi"}])
         msg = str(ctx.exception)
         self.assertIn("429", msg)
-        # 摘要截断到 _TEXT_EXCERPT_LEN, 不刷屏
-        self.assertIn("x" * 50, msg)
+        # P1 安全要求: 不再拼接原始响应体, 只给长度等元数据
+        self.assertIn("body_length", msg)
+        self.assertNotIn("x" * 50, msg)
         self.assertLess(len(msg), _TEXT_EXCERPT_LEN + 100)
+
+    def test_http_error_reports_error_type_and_keys_without_values(self):
+        payload = {
+            "error": {"type": "rate_limit_exceeded", "code": "429", "message": "slow down"},
+            "request_id": "req-abc",
+        }
+        session = FakeSession([FakeResponse(429, payload)])
+        client = make_client(session)
+
+        with self.assertRaises(LLMError) as ctx:
+            client.chat([{"role": "user", "content": "hi"}])
+        msg = str(ctx.exception)
+        self.assertIn("error.type=rate_limit_exceeded", msg)
+        self.assertIn("error.code=429", msg)
+        self.assertIn("top_level_keys=", msg)
+        # 只保留顶层键名, 不含任何值
+        self.assertNotIn("req-abc", msg)
+        self.assertNotIn("slow down", msg)
+
+    def test_http_error_redacts_echoed_api_key_in_body(self):
+        """P1 回归: 上游 4xx 回显 Authorization/API Key 时不得透传到异常文本。"""
+        secret_key = "sk-test-secret-token-12345"
+        bearer_value = "abcdef"
+        echoed = (
+            '{"error": {"type": "invalid_request_error", "message": "bad key",'
+            ' "received_authorization": "Bearer ' + bearer_value + '",'
+            ' "api_key": "' + secret_key + '"}}'
+        )
+        session = FakeSession([FakeResponse(401, text=echoed)])
+        client = make_client(session, api_key=secret_key)
+
+        with self.assertRaises(LLMError) as ctx:
+            client.chat([{"role": "user", "content": "hi"}])
+        msg = str(ctx.exception)
+        self.assertIn("401", msg)
+        self.assertIn("invalid_request_error", msg)
+        self.assertNotIn(secret_key, msg)
+        self.assertNotIn("sk-test", msg)
+        self.assertNotIn(bearer_value, msg)
+        self.assertNotIn("bad key", msg)
+
+    def test_missing_choices_redacts_secrets_in_response(self):
+        """P1 回归: 200 但缺 choices 且响应含敏感标记时, 异常文本不得含原文。"""
+        secret_key = "sk-test-secret-token-12345"
+        bearer_value = "abcdef"
+        payload = {
+            "id": "chatcmpl-x",
+            "echoed_headers": {"Authorization": "Bearer " + bearer_value},
+            "api_key": secret_key,
+            "access_token": "tok-live-98765",
+            "note": "no choices here",
+        }
+        session = FakeSession([FakeResponse(200, payload)])
+        client = make_client(session, api_key=secret_key)
+
+        with self.assertRaises(LLMError) as ctx:
+            client.chat([{"role": "user", "content": "hi"}])
+        msg = str(ctx.exception)
+        self.assertIn("choices", msg)
+        self.assertIn("top_level_keys=", msg)
+        self.assertNotIn(secret_key, msg)
+        self.assertNotIn("sk-test", msg)
+        self.assertNotIn(bearer_value, msg)
+        self.assertNotIn("tok-live-98765", msg)
+        self.assertNotIn("no choices here", msg)
+
+    def test_redact_secrets_masks_common_patterns(self):
+        from utils.llm_client import redact_secrets
+
+        cases = [
+            "Authorization: Bearer abcdef",
+            "key sk-test-secret-token-12345 leaked",
+            '{"api_key": "sk-abc123456"}',
+            "token=ghp_abcdefghij1234567890",
+            '{"password": "hunter2"}',
+            '{"client_secret": "s3cr3t-value"}',
+        ]
+        for raw in cases:
+            masked = redact_secrets(raw)
+            for leaked in ("abcdef", "sk-test-secret-token-12345", "sk-abc123456",
+                           "ghp_abcdefghij1234567890", "hunter2", "s3cr3t-value"):
+                self.assertNotIn(leaked, masked, msg=f"{raw!r} -> {masked!r}")
+
+    def test_redact_secrets_keeps_benign_text(self):
+        from utils.llm_client import redact_secrets
+
+        benign = "LLM HTTP 错误: status=429; body_length=42; error.type=rate_limit_exceeded"
+        self.assertEqual(redact_secrets(benign), benign)
+        self.assertEqual(redact_secrets(None), "")
 
     def test_invalid_json_raises_llm_error(self):
         session = FakeSession([

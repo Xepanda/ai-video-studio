@@ -8,8 +8,10 @@ scripts/utils/llm_client.py
   1. 为 llm_scriptgen.py (知识科普) 与 hotspot_scriptgen.py (热点快剪) 提供统一 LLM 调用入口;
   2. 仅依赖 requests (核心层已声明), 不引入 openai SDK, 适配任意 OpenAI 兼容端点
      (DeepSeek / 通义 / 本地 vLLM / OneAPI 网关等);
-  3. 数据诚信承诺 (延续审计 A3): 调用失败一律显式 LLMError 并携带真实状态码与响应摘要,
-     严禁向调用方返回编造的"模型输出"。
+  3. 数据诚信承诺 (延续审计 A3): 调用失败一律显式 LLMError 并携带真实状态码与安全诊断
+     元数据 (错误类别/顶层键名/长度), 严禁向调用方返回编造的"模型输出";
+  4. 安全要求 (P1): 错误信息绝不拼接原始响应体, 上游回显的 API Key / Bearer Token
+     等凭证一律掩码, 防止经调用方日志二次泄露。
 
 环境变量:
   AVS_LLM_API_KEY   LLM API Key (必需; 未配置时真实调用直接 LLMError, 测试可注入假 client)
@@ -25,6 +27,7 @@ scripts/utils/llm_client.py
 """
 
 import os
+import re
 import json
 import time
 from typing import Any, Dict, List, Optional
@@ -35,6 +38,79 @@ DEFAULT_TIMEOUT = float(os.environ.get("AVS_LLM_TIMEOUT", "120"))
 
 # 响应体/原始文本摘要截断长度 (错误信息用人话可读, 不刷屏)
 _TEXT_EXCERPT_LEN = 300
+
+# 错误信息脱敏: 严禁把上游回显的 API Key / Bearer Token 透传到调用方日志
+_REDACTION_MASK = "<已脱敏>"
+_REDACTION_PATTERNS = (
+    # Authorization 头原文与各种 Bearer / Basic 凭证
+    re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9\-._~+/=]{4,}"),
+    # 常见厂商密钥前缀 (OpenAI/DeepSeek/Anthropic/Google/GitHub/AWS 等)
+    re.compile(r"\bsk-[A-Za-z0-9\-_]{4,}"),
+    re.compile(r"\bsk-proj-[A-Za-z0-9\-_]{4,}"),
+    re.compile(r"\bsk-ant-[A-Za-z0-9\-_]{4,}"),
+    re.compile(r"\bAIza[0-9A-Za-z\-_]{10,}"),
+    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{10,}"),
+    re.compile(r"\bAKIA[0-9A-Z]{12,}"),
+    # key/token/secret/password 等敏感字段的 "字段: 值" 或 JSON 键值形态
+    re.compile(
+        r"(?i)([\"']?[A-Za-z0-9_.\-]*(?:api[_\-]?key|apikey|access[_\-]?token"
+        r"|refresh[_\-]?token|auth[_\-]?token|token|secret|password|passwd|pwd"
+        r"|authorization|credential)[\"']?\s*[:=]\s*)"
+        r"(\"[^\"]*\"|'[^']*'|[^\s,;&}\]]+)"
+    ),
+)
+
+
+def redact_secrets(text: Any) -> str:
+    """脱敏任意文本: 掩码 Bearer/Basic 凭证、sk-* 等密钥与 key/token/secret 字段值。"""
+    if text is None:
+        return ""
+    out = str(text)
+    for pattern in _REDACTION_PATTERNS:
+        if pattern.groups >= 2:
+            # 保留敏感字段名, 仅掩码其值 (便于定位问题而不泄露凭证)
+            out = pattern.sub(lambda m: m.group(1) + _REDACTION_MASK, out)
+        else:
+            out = pattern.sub(_REDACTION_MASK, out)
+    return out
+
+
+def _safe_error_metadata(resp: Any) -> str:
+    """构造错误诊断元数据: 仅状态码 + 错误类别 + 顶层键名 + 长度, 不含任何响应体内容。
+
+    上游 4xx/5xx 常在响应体里回显请求头 (含 Authorization), 因此这里绝不拼接原始
+    响应体; 解析 JSON 时也只取 error.type / error.code 这类枚举字段, 且二次脱敏。
+    """
+    parts: List[str] = []
+    status = getattr(resp, "status_code", None)
+    if status is not None:
+        parts.append(f"status={status}")
+
+    raw = ""
+    try:
+        raw = resp.text or ""
+    except Exception:  # noqa: BLE001 - 响应体不可读时不影响诊断信息输出
+        raw = ""
+    if raw:
+        parts.append(f"body_length={len(raw)}")
+
+    try:
+        data = resp.json()
+    except Exception:  # noqa: BLE001 - 非 JSON 响应体属常见情况, 静默降级
+        data = None
+
+    if isinstance(data, dict):
+        parts.append("top_level_keys=" + ",".join(sorted(str(k) for k in data.keys())))
+        err = data.get("error")
+        if isinstance(err, dict):
+            for field in ("type", "code", "status"):
+                value = err.get(field)
+                if isinstance(value, (str, int)) and str(value).strip():
+                    parts.append(f"error.{field}={redact_secrets(str(value).strip())[:80]}")
+        elif isinstance(err, str) and err.strip():
+            parts.append(f"error={redact_secrets(err.strip())[:80]}")
+
+    return "; ".join(parts) if parts else "<无可用诊断信息>"
 
 
 class LLMError(Exception):
@@ -94,20 +170,20 @@ class LLMClient:
 
         status = getattr(resp, "status_code", None)
         if status is not None and not (200 <= int(status) < 300):
-            body = ""
-            try:
-                body = (resp.text or "")[:_TEXT_EXCERPT_LEN]
-            except Exception:  # noqa: BLE001
-                body = "<响应体不可读>"
-            raise LLMError(f"LLM HTTP 错误 {status}: {body}")
+            # 安全要求: 绝不拼接原始响应体 (上游可能回显 Authorization/API Key),
+            # 只输出状态码、错误类别、顶层键名与长度等安全诊断元数据。
+            raise LLMError(f"LLM HTTP 错误: {_safe_error_metadata(resp)}")
 
         try:
             data = resp.json()
         except Exception as e:  # noqa: BLE001
-            raise LLMError(f"LLM 响应 JSON 解析失败: {e}")
+            raise LLMError(f"LLM 响应 JSON 解析失败: {type(e).__name__}: {redact_secrets(e)[:_TEXT_EXCERPT_LEN]}")
 
         if not isinstance(data, dict) or not isinstance(data.get("choices"), list) or not data["choices"]:
-            raise LLMError(f"LLM 响应结构不符预期 (缺少 choices): {str(data)[:_TEXT_EXCERPT_LEN]}")
+            raise LLMError(
+                "LLM 响应结构不符预期 (缺少 choices): "
+                f"{_safe_error_metadata(resp)}; 实际类型={type(data).__name__}"
+            )
         return data
 
     # -- 公开 API -----------------------------------------------------------
