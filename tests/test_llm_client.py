@@ -11,6 +11,7 @@ scripts/utils/llm_client.py 单元测试 (完全离线, 注入伪 session, 零�
 5. 自定义 base_url (含环境变量 AVS_LLM_BASE_URL / AVS_LLM_MODEL 覆盖与尾斜杠归一)
 6. 未配置 API Key / 网络异常 / 空内容等边界
 7. 错误信息脱敏 (P1 安全回归: 响应体回显的 sk-* / Bearer 凭证不得透传)
+8. 无厂商前缀自定义密钥 (第 2 轮复核): 4 条路径 + 2 条加固路径均不得回显该标记
 """
 
 import os
@@ -134,7 +135,7 @@ class TestErrorPaths(unittest.TestCase):
         self.assertNotIn("x" * 50, msg)
         self.assertLess(len(msg), _TEXT_EXCERPT_LEN + 100)
 
-    def test_http_error_reports_error_type_and_keys_without_values(self):
+    def test_http_error_reports_only_whitelisted_metadata(self):
         payload = {
             "error": {"type": "rate_limit_exceeded", "code": "429", "message": "slow down"},
             "request_id": "req-abc",
@@ -145,10 +146,13 @@ class TestErrorPaths(unittest.TestCase):
         with self.assertRaises(LLMError) as ctx:
             client.chat([{"role": "user", "content": "hi"}])
         msg = str(ctx.exception)
+        self.assertIn("status=429", msg)
         self.assertIn("error.type=rate_limit_exceeded", msg)
         self.assertIn("error.code=429", msg)
-        self.assertIn("top_level_keys=", msg)
-        # 只保留顶层键名, 不含任何值
+        self.assertIn("root_type=dict", msg)
+        # 第 2 轮收口: 顶层键名本身可能就是回显密钥, 一律不输出
+        self.assertNotIn("top_level_keys", msg)
+        self.assertNotIn("request_id", msg)
         self.assertNotIn("req-abc", msg)
         self.assertNotIn("slow down", msg)
 
@@ -192,12 +196,15 @@ class TestErrorPaths(unittest.TestCase):
             client.chat([{"role": "user", "content": "hi"}])
         msg = str(ctx.exception)
         self.assertIn("choices", msg)
-        self.assertIn("top_level_keys=", msg)
+        self.assertIn("root_type=dict", msg)
+        self.assertNotIn("top_level_keys", msg)
         self.assertNotIn(secret_key, msg)
         self.assertNotIn("sk-test", msg)
         self.assertNotIn(bearer_value, msg)
         self.assertNotIn("tok-live-98765", msg)
         self.assertNotIn("no choices here", msg)
+        self.assertNotIn("echoed_headers", msg)
+        self.assertNotIn("access_token", msg)
 
     def test_redact_secrets_masks_common_patterns(self):
         from utils.llm_client import redact_secrets
@@ -286,7 +293,10 @@ class TestErrorPaths(unittest.TestCase):
         client = make_client(session)
         with self.assertRaises(LLMError) as ctx:
             client.chat([{"role": "user", "content": "hi"}])
-        self.assertIn("connection refused", str(ctx.exception))
+        msg = str(ctx.exception)
+        # 第 2 轮收口: 只输出异常类名, 不把 str(e) 的 URL/Header 回显塞进异常
+        self.assertIn("ConnectionError", msg)
+        self.assertNotIn("connection refused", msg)
 
     def test_missing_api_key_refused_without_network_call(self):
         session = FakeSession([FakeResponse(200, ok_payload())])
@@ -295,6 +305,111 @@ class TestErrorPaths(unittest.TestCase):
             client.chat([{"role": "user", "content": "hi"}])
         self.assertIn("AVS_LLM_API_KEY", str(ctx.exception))
         self.assertEqual(session.calls, [])  # 绝不发起请求
+
+
+class TestOpaqueKeyNeverLeaks(unittest.TestCase):
+    """第 2 轮复核回归: 无厂商前缀的自定义密钥 (如 customOpaqueMarker987654) 也不得出现在
+    任何 LLMError 文本中 —— 覆盖评审点名的 4 条路径。
+    """
+
+    MARKER = "customOpaqueMarker987654"
+
+    def _client(self, session, **kwargs):
+        kwargs.setdefault("base_url", "http://127.0.0.1:8788/v1")
+        kwargs.setdefault("model", "local-test-model")
+        return LLMClient(session=session, api_key=self.MARKER, **kwargs)
+
+    def _assert_no_marker(self, message, extra_forbidden=()):
+        self.assertNotIn(self.MARKER, message)
+        self.assertNotIn(self.MARKER.lower(), message.lower())
+        for token in extra_forbidden:
+            self.assertNotIn(token, message)
+
+    def test_1_missing_choices_with_marker_as_top_level_key(self):
+        """路径 1: HTTP 200 缺 choices, 标记作为响应顶层键名出现。"""
+        payload = {self.MARKER: "value-under-opaque-key", "id": "chatcmpl-x"}
+        session = FakeSession([FakeResponse(200, payload)])
+        client = self._client(session)
+
+        with self.assertRaises(LLMError) as ctx:
+            client.chat([{"role": "user", "content": "hi"}])
+        msg = str(ctx.exception)
+        self.assertIn("choices", msg)
+        self.assertIn("root_type=dict", msg)
+        self._assert_no_marker(msg, extra_forbidden=("value-under-opaque-key",))
+
+    def test_2_http_401_string_error_echoing_marker(self):
+        """路径 2: HTTP 401 且 error 为字符串, 字符串内回显标记。"""
+        payload = {"error": f"invalid credential {self.MARKER} rejected"}
+        session = FakeSession([FakeResponse(401, payload)])
+        client = self._client(session)
+
+        with self.assertRaises(LLMError) as ctx:
+            client.chat([{"role": "user", "content": "hi"}])
+        msg = str(ctx.exception)
+        self.assertIn("status=401", msg)
+        self._assert_no_marker(msg, extra_forbidden=("invalid credential", "rejected"))
+
+    def test_3_network_exception_text_containing_marker(self):
+        """路径 3: 网络层异常 str(e) 含标记 (如 URL 里带 key 的网关)。"""
+        err = ConnectionError(
+            f"Failed to reach http://127.0.0.1:8788/v1?api_key={self.MARKER}"
+        )
+        session = FakeSession(raise_error=err)
+        client = self._client(session)
+
+        with self.assertRaises(LLMError) as ctx:
+            client.chat([{"role": "user", "content": "hi"}])
+        msg = str(ctx.exception)
+        self.assertIn("ConnectionError", msg)
+        self._assert_no_marker(msg, extra_forbidden=("Failed to reach", "127.0.0.1"))
+
+    def test_4_chat_json_invalid_json_output_containing_marker(self):
+        """路径 4: chat_json 收到含标记的非法 JSON 模型输出。"""
+        session = FakeSession([
+            FakeResponse(200, ok_payload(f'{{"token": "{self.MARKER}", broken')),
+        ])
+        client = self._client(session)
+
+        with self.assertRaises(LLMError) as ctx:
+            client.chat_json([{"role": "user", "content": "hi"}])
+        msg = str(ctx.exception)
+        self.assertIn("JSON", msg)
+        self.assertIn("text_length=", msg)
+        self._assert_no_marker(msg, extra_forbidden=("broken", "原始文本摘要"))
+
+    def test_5_marker_never_leaks_via_error_type_or_code_fields(self):
+        """加固: 标记若被塞进 error.type / error.code 也须丢弃 (白名单校验)。"""
+        payload = {
+            "error": {
+                "type": self.MARKER,
+                "code": f"code-{self.MARKER}",
+                "message": f"bad key {self.MARKER}",
+            }
+        }
+        session = FakeSession([FakeResponse(403, payload)])
+        client = self._client(session)
+
+        with self.assertRaises(LLMError) as ctx:
+            client.chat([{"role": "user", "content": "hi"}])
+        msg = str(ctx.exception)
+        self.assertIn("status=403", msg)
+        self.assertNotIn("error.type=", msg)
+        self.assertNotIn("error.code=", msg)
+        self._assert_no_marker(msg, extra_forbidden=("bad key",))
+
+    def test_6_marker_never_leaks_from_json_parse_failure_body(self):
+        """加固: 200 但响应体非 JSON 且正文含标记时, 只报类名与长度。"""
+        body = f"<html>upstream said: {self.MARKER}</html>"
+        session = FakeSession([FakeResponse(200, text=body)])
+        client = self._client(session)
+
+        with self.assertRaises(LLMError) as ctx:
+            client.chat([{"role": "user", "content": "hi"}])
+        msg = str(ctx.exception)
+        self.assertIn("JSON", msg)
+        self.assertIn("body_length=", msg)
+        self._assert_no_marker(msg, extra_forbidden=("upstream said",))
 
 
 class TestBaseUrlAndEnvConfig(unittest.TestCase):

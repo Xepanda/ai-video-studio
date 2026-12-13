@@ -9,9 +9,10 @@ scripts/utils/llm_client.py
   2. 仅依赖 requests (核心层已声明), 不引入 openai SDK, 适配任意 OpenAI 兼容端点
      (DeepSeek / 通义 / 本地 vLLM / OneAPI 网关等);
   3. 数据诚信承诺 (延续审计 A3): 调用失败一律显式 LLMError 并携带真实状态码与安全诊断
-     元数据 (错误类别/顶层键名/长度), 严禁向调用方返回编造的"模型输出";
-  4. 安全要求 (P1): 错误信息绝不拼接原始响应体, 上游回显的 API Key / Bearer Token
-     等凭证一律掩码, 防止经调用方日志二次泄露。
+     元数据 (错误类别/响应长度), 严禁向调用方返回编造的"模型输出";
+  4. 安全要求 (P1): 错误信息只输出固定受控字段 (状态码/响应长度/JSON 根类型/白名单
+     枚举), 绝不拼接原始响应体或模型输出原文; 上游回显的 API Key / Bearer Token 等
+     凭证一律掩码, 实例当前密钥另做字面量兜底抹除, 防止经调用方日志二次泄露。
 
 环境变量:
   AVS_LLM_API_KEY   LLM API Key (必需; 未配置时真实调用直接 LLMError, 测试可注入假 client)
@@ -36,11 +37,17 @@ DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
 DEFAULT_MODEL = "deepseek-chat"
 DEFAULT_TIMEOUT = float(os.environ.get("AVS_LLM_TIMEOUT", "120"))
 
-# 响应体/原始文本摘要截断长度 (错误信息用人话可读, 不刷屏)
+# 原始文本摘要截断长度 (仅保留为历史常量; 错误信息已不再拼接任何响应/输出原文)
 _TEXT_EXCERPT_LEN = 300
 
 # 错误信息脱敏: 严禁把上游回显的 API Key / Bearer Token 透传到调用方日志
 _REDACTION_MASK = "<已脱敏>"
+
+# 白名单枚举值的合法形态: 纯标识 (如 rate_limit_exceeded / invalid_api_key)
+_ENUM_VALUE_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,48}$")
+
+# 按字面量兜底抹除密钥的最小长度 (过短的字面量替换会误伤正常文案)
+_MIN_LITERAL_SECRET_LEN = 6
 _REDACTION_PATTERNS = (
     # Authorization 头原文与各种 Bearer / Basic 凭证
     re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9\-._~+/=]{4,}"),
@@ -75,13 +82,66 @@ def redact_secrets(text: Any) -> str:
     return out
 
 
-def _safe_error_metadata(resp: Any) -> str:
-    """构造错误诊断元数据: 仅状态码 + 错误类别 + 顶层键名 + 长度, 不含任何响应体内容。
+def _mask_literal(text: Any, secrets: Any = ()) -> str:
+    """兜底掩码: 把实例当前密钥等字面量从文本中整段抹掉。
 
-    上游 4xx/5xx 常在响应体里回显请求头 (含 Authorization), 因此这里绝不拼接原始
-    响应体; 解析 JSON 时也只取 error.type / error.code 这类枚举字段, 且二次脱敏。
+    与 redact_secrets 的"模式识别"互补: 无厂商前缀的自定义密钥 (如
+    `customOpaqueMarker987654`) 无法靠前缀规则识别, 只能按字面量精确抹除。
+    """
+    out = redact_secrets(text)
+    for secret in secrets or ():
+        if isinstance(secret, str) and len(secret) >= _MIN_LITERAL_SECRET_LEN:
+            out = out.replace(secret, _REDACTION_MASK)
+    return out
+
+
+def _root_type_name(data: Any) -> str:
+    """JSON 根类型归类 (固定受控枚举, 不含任何响应内容)。"""
+    if isinstance(data, dict):
+        return "dict"
+    if isinstance(data, list):
+        return "list"
+    if isinstance(data, str):
+        return "str"
+    return "other"
+
+
+def _safe_enum_value(value: Any, api_key: str = "") -> Optional[str]:
+    """仅当值符合纯标识格式且不涉及当前密钥时返回, 否则丢弃。
+
+    白名单目的: 只保留 `rate_limit_exceeded` / `invalid_api_key` 这类短枚举,
+    杜绝上游把自由文本 (含回显的凭证或用户数据) 塞进 error.type / error.code。
+    """
+    if not isinstance(value, str):
+        return None
+    candidate = value.strip()
+    if not _ENUM_VALUE_RE.match(candidate):
+        return None
+    if api_key and (api_key in candidate or api_key.lower() in candidate.lower()):
+        return None
+    # 兜底: 若该值本身触发凭证模式 (如被塞进 sk-xxx), 一并丢弃
+    if redact_secrets(candidate) != candidate:
+        return None
+    return candidate
+
+
+def _response_length_note(resp: Any) -> str:
+    """响应体长度说明 (仅数字, 不含任何原文)。"""
+    try:
+        return f"body_length={len(resp.text or '')}"
+    except Exception:  # noqa: BLE001 - 响应体不可读时降级为固定说明
+        return "body_length=<不可读>"
+
+
+def _safe_error_metadata(resp: Any, api_key: str = "") -> str:
+    """构造错误诊断元数据: 仅固定受控字段, 绝不含响应体内容。
+
+    允许输出的字段是封闭集合: HTTP 状态码、响应体长度、JSON 根类型, 以及
+    经白名单校验的 error.type / error.code 短枚举。响应顶层键名 (键名本身可能
+    就是回显的密钥)、error.message 等自由文本一律不输出。
     """
     parts: List[str] = []
+
     status = getattr(resp, "status_code", None)
     if status is not None:
         parts.append(f"status={status}")
@@ -89,7 +149,7 @@ def _safe_error_metadata(resp: Any) -> str:
     raw = ""
     try:
         raw = resp.text or ""
-    except Exception:  # noqa: BLE001 - 响应体不可读时不影响诊断信息输出
+    except Exception:  # noqa: BLE001 - 响应体不可读时不影响其余诊断字段
         raw = ""
     if raw:
         parts.append(f"body_length={len(raw)}")
@@ -99,18 +159,17 @@ def _safe_error_metadata(resp: Any) -> str:
     except Exception:  # noqa: BLE001 - 非 JSON 响应体属常见情况, 静默降级
         data = None
 
+    parts.append(f"root_type={_root_type_name(data)}")
+
     if isinstance(data, dict):
-        parts.append("top_level_keys=" + ",".join(sorted(str(k) for k in data.keys())))
         err = data.get("error")
         if isinstance(err, dict):
-            for field in ("type", "code", "status"):
-                value = err.get(field)
-                if isinstance(value, (str, int)) and str(value).strip():
-                    parts.append(f"error.{field}={redact_secrets(str(value).strip())[:80]}")
-        elif isinstance(err, str) and err.strip():
-            parts.append(f"error={redact_secrets(err.strip())[:80]}")
+            for field in ("type", "code"):
+                safe = _safe_enum_value(err.get(field), api_key)
+                if safe:
+                    parts.append(f"error.{field}={safe}")
 
-    return "; ".join(parts) if parts else "<无可用诊断信息>"
+    return "; ".join(parts)
 
 
 class LLMError(Exception):
@@ -154,6 +213,10 @@ class LLMClient:
                 "(对应端点的 API Key; 未配置时按数据诚信原则拒绝发起调用, 绝不伪造输出)"
             )
 
+    def _raise_safe(self, message: str) -> None:
+        """统一出口: 抛出前对消息做兜底字面量掩码, 确保永不含实例当前密钥。"""
+        raise LLMError(_mask_literal(message, (self.api_key,)))
+
     def _post_chat_completions(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """POST {base_url}/chat/completions, 返回响应 JSON; 任何失败显式 LLMError。"""
         self._require_api_key()
@@ -166,23 +229,28 @@ class LLMClient:
         try:
             resp = session.post(url, headers=headers, json=payload, timeout=self.timeout)
         except Exception as e:  # noqa: BLE001 - 网络层异常统一收敛为 LLMError
-            raise LLMError(f"LLM 网络请求失败: {type(e).__name__}: {e}")
+            # 安全要求: 只输出异常类名; str(e) 可能携带完整 URL / 请求头回显
+            self._raise_safe(f"LLM 网络请求失败: {type(e).__name__}")
 
         status = getattr(resp, "status_code", None)
         if status is not None and not (200 <= int(status) < 300):
             # 安全要求: 绝不拼接原始响应体 (上游可能回显 Authorization/API Key),
-            # 只输出状态码、错误类别、顶层键名与长度等安全诊断元数据。
-            raise LLMError(f"LLM HTTP 错误: {_safe_error_metadata(resp)}")
+            # 只输出状态码/长度/根类型与白名单枚举等固定受控字段。
+            self._raise_safe(f"LLM HTTP 错误: {_safe_error_metadata(resp, self.api_key)}")
 
         try:
             data = resp.json()
         except Exception as e:  # noqa: BLE001
-            raise LLMError(f"LLM 响应 JSON 解析失败: {type(e).__name__}: {redact_secrets(e)[:_TEXT_EXCERPT_LEN]}")
+            # 安全要求: 只输出异常类名与响应长度, 不截取任何原始响应文本片段
+            self._raise_safe(
+                "LLM 响应 JSON 解析失败: "
+                f"{type(e).__name__}; {_response_length_note(resp)}"
+            )
 
         if not isinstance(data, dict) or not isinstance(data.get("choices"), list) or not data["choices"]:
-            raise LLMError(
+            self._raise_safe(
                 "LLM 响应结构不符预期 (缺少 choices): "
-                f"{_safe_error_metadata(resp)}; 实际类型={type(data).__name__}"
+                f"{_safe_error_metadata(resp, self.api_key)}"
             )
         return data
 
@@ -205,7 +273,8 @@ class LLMClient:
         try:
             content = data["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError) as e:
-            raise LLMError(f"LLM 响应缺少 message.content: {e}")
+            # 安全要求: 只输出异常类名, 不回显响应结构内容
+            self._raise_safe(f"LLM 响应缺少 message.content: {type(e).__name__}")
         if not isinstance(content, str) or not content.strip():
             raise LLMError("LLM 返回内容为空 (拒绝将空输出当作有效生成结果)")
         return content
@@ -218,7 +287,7 @@ class LLMClient:
     ) -> Any:
         """对话补全并解析为 JSON; 自动剥离 ```json ... ``` 围栏。
 
-        解析失败显式 LLMError (携带原始文本摘要), 调用方决定重试或降级。
+        解析失败显式 LLMError (只带固定说明与文本长度), 调用方决定重试或降级。
         """
         content = self.chat(messages, temperature=temperature, max_tokens=max_tokens)
         text = content.strip()
@@ -233,8 +302,9 @@ class LLMClient:
         try:
             return json.loads(text)
         except ValueError as e:
-            raise LLMError(
-                f"LLM 输出不是合法 JSON: {e}\n原始文本摘要: {text[:_TEXT_EXCERPT_LEN]}"
+            # 安全要求: 绝不截取拼接模型输出的原始文本片段 (可能含凭证/用户数据)
+            self._raise_safe(
+                f"LLM 输出不是合法 JSON: {type(e).__name__}; text_length={len(text)}"
             )
 
 
