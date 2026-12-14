@@ -1,0 +1,181 @@
+{
+  "project": "tibo_day20_rest_reset",
+  "title": "连更十九天，他今天只发了四个字",
+  "theme": "editorial-paper-light",
+  "engine": "edge_tts",
+  "voice": "zh-CN-YunxiNeural",
+  "fps": 30,
+  "source": {
+    "generatedBy": "scripts/build_tibo_day20_storyboard.py",
+    "tweetId": "2114200152701575656",
+    "tweetUrl": "https://x.com/thsottiaux/status/2114200152701575656",
+    "tweetCreatedAt": "Sun Oct 25 03:39:31 +0000 2026",
+    "selfReplyUrl": "https://x.com/thsottiaux/status/2114200291319124163",
+    "commentsCollected": 20,
+    "commentsSelected": 5,
+    "commentsSource": "CDP 直连 Chrome 的 X 会话页 (排序 Likes) 增量采集",
+    "memeAssets": [
+      "images/tibo_hot_snowy_timezone.jpg",
+      "images/tibo_hot_alex_day20.jpg",
+      "images/tibo_hot_ishu_reset.jpg",
+      "images/tibo_hot_aisen_meme.jpg",
+      "images/tibo_hot_chris_thanks.jpg"
+    ],
+    "mediaNote": "原帖与自回复无媒体; 评论区热评含 5 张真实配图 (pbs.twimg.com 原图下载), 已落盘 public/images/"
+  },
+  "scenes": [
+    {
+      "id": "scene_01",
+      "type": "HookCounter",
+      "title": "连更 19 天后，他只发了 4 个字",
+      "text": "连更十九天之后，他今天只发了四个字。",
+      "category": "AI 前线 · X 动态",
+      "hookCounter": {
+        "bigText": "4 个字",
+        "title": "连更 19 天后，他只写了 4 个字",
+        "badge": "3 秒钩子",
+        "progress": {
+          "current": 20,
+          "total": 28,
+          "label": "28 天挑战进度"
+        },
+        "accent": "#e11d48",
+        "kicker": "Day 20/ Rest and reset —— 全网等更新，他先下了班",
+        "category": "AI 前线 · X 动态"
+      },
+      "estimatedDuration": 4
+    },
+    {
+      "id": "scene_02",
+      "type": "TweetEmbed",
+      "title": "Day 20 原帖",
+      "text": "原帖就这么短。三十秒后他又补了一句：重置会在太平洋时间午夜之前生效。说好的大动作，原来是一次深呼吸。",
+      "tweet": {
+        "authorName": "Tibo",
+        "authorHandle": "@thsottiaux",
+        "avatarUrl": "https://pbs.twimg.com/profile_images/2093807917833281537/2yBgpwVV_200x200.jpg",
+        "isVerified": false,
+        "content": "Day 20/ Rest and reset",
+        "highlightWords": [
+          "Rest and reset"
+        ],
+        "timeAgo": "26m",
+        "metrics": {
+          "replies": "390",
+          "retweets": "164",
+          "likes": "2136",
+          "views": "109352"
+        },
+        "source": "fxtwitter_api"
+      },
+      "estimatedDuration": 13
+    },
+    {
+      "id": "scene_03",
+      "type": "CommentThread",
+      "title": "评论区比正文更热闹",
+      "text": "评论区炸了。有人做了张表，把午夜前重置换算成全球时区；有人吐槽，每次都得重做一遍时区数学；还有人起哄：说好的重置两次，结果是重置加休息。",
+      "commentThread": {
+        "comments": [
+          {
+            "author": "snowy_smile_",
+            "content": "Every time this happens, I end up doing time zone math again.",
+            "likes": 179,
+            "timeAgo": "1m",
+            "avatarText": "S"
+          },
+          {
+            "author": "alexmichaelio",
+            "content": "Day 20 updated",
+            "likes": 66,
+            "timeAgo": "1m",
+            "avatarText": "A"
+          },
+          {
+            "author": "HuntlerX",
+            "content": "We don't need that anymore, just give a banked reset.",
+            "likes": 40,
+            "timeAgo": "1m",
+            "avatarText": "H"
+          },
+          {
+            "author": "ishuagra02",
+            "content": "yeah you're gonna need to reset after that one...",
+            "likes": 36,
+            "timeAgo": "1m",
+            "avatarText": "I"
+          },
+          {
+            "author": "Agent_Joby",
+            "content": "Thought you said reset and reset lol",
+            "likes": 6,
+            "timeAgo": "1m",
+            "avatarText": "A"
+          }
+        ],
+        "title": "评论区热评",
+        "category": "REALTIME REPLIES"
+      },
+      "estimatedDuration": 14
+    },
+    {
+      "id": "scene_04",
+      "type": "WebBrowserMockup",
+      "title": "最高赞热评：一张全球时区表",
+      "text": "最高赞的那条，是一张表。洛杉矶一点、伦敦八点、北京下午四点，八个字的推文，硬是逼出了一张覆盖十八个时区的对照表。",
+      "browser": {
+        "url": "x.com/thsottiaux/status/2114203238828519913",
+        "image": "images/tibo_hot_snowy_timezone.jpg"
+      },
+      "badge": "179 赞热评",
+      "pill": "评论区梗图",
+      "highlights": [
+        {
+          "label": "热评点赞",
+          "value": "179",
+          "color": "#38bdf8"
+        },
+        {
+          "label": "覆盖时区",
+          "value": "18",
+          "color": "#a855f7"
+        },
+        {
+          "label": "原帖字数",
+          "value": "4",
+          "color": "#10b981"
+        }
+      ],
+      "estimatedDuration": 11
+    },
+    {
+      "id": "scene_05",
+      "type": "BinaryBento",
+      "title": "规则与答案",
+      "text": "他的二十八天挑战写得明明白白：每天要么发布一项明显改进，要么来一次全面重置。二十天过去，他第一次没有选进步，而是选了休息。紧绷的承诺里，他给自己留了一个呼吸的口子。",
+      "binaryBento": {
+        "leftCard": {
+          "title": "二十八天的规则",
+          "desc": "每天要么发布一项明显改进，要么来一次全面重置——没有中间选项"
+        },
+        "rightCard": {
+          "title": "第二十天的答案",
+          "desc": "他选了重置，也选了休息。会停顿的人，才跑得完长跑"
+        }
+      },
+      "estimatedDuration": 14
+    },
+    {
+      "id": "scene_06",
+      "type": "MinimalHeadline",
+      "inverted": true,
+      "title": "工具是工具，人是人",
+      "text": "还有网友说，希望挑战结束的时候别太舍不得。这个占据全 X 主页访问量榜首的人，恰恰最清楚什么时候该下线。关注我，看见更多 AI 一线的人情味。",
+      "category": "总结",
+      "highlightWords": [
+        "下线"
+      ],
+      "estimatedDuration": 11
+    }
+  ]
+}

@@ -130,7 +130,9 @@ export const WebBrowserMockupScene: React.FC<WebBrowserMockupSceneProps> = ({
                 fontSize: isVertical ? 36 : 44,
                 fontWeight: 900,
                 margin: 0,
-                color: isLight ? '#0f172a' : '#ffffff',
+                // 标题压在页面底色上 (非卡片色), 故取主题标准 titleColor;
+                // isLight 仅描述浏览器卡片(白底), 用于卡片配色会与深色页面冲突
+                color: theme.titleColor || (isLight ? '#0f172a' : '#ffffff'),
                 letterSpacing: '-0.02em',
                 lineHeight: 1.25,
               }}

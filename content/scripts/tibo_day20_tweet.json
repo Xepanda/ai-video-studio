@@ -1,0 +1,25 @@
+{
+  "id": "scene_02",
+  "type": "TweetEmbed",
+  "title": "Tibo 权威推文实证",
+  "text": "Day 20/ Rest and reset",
+  "tweet": {
+    "authorName": "Tibo",
+    "authorHandle": "@thsottiaux",
+    "avatarUrl": "https://pbs.twimg.com/profile_images/2093807917833281537/2yBgpwVV_200x200.jpg",
+    "isVerified": false,
+    "content": "Day 20/ Rest and reset",
+    "highlightWords": [
+      "reset"
+    ],
+    "subtitle": "",
+    "timeAgo": "26m",
+    "metrics": {
+      "replies": "390",
+      "retweets": "164",
+      "likes": "2136",
+      "views": "109352"
+    },
+    "source": "fxtwitter_api"
+  }
+}

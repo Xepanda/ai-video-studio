@@ -1,0 +1,25 @@
+{
+  "id": "scene_02",
+  "type": "TweetEmbed",
+  "title": "Tibo 权威推文实证",
+  "text": "By midnight PST",
+  "tweet": {
+    "authorName": "Tibo",
+    "authorHandle": "@thsottiaux",
+    "avatarUrl": "https://pbs.twimg.com/profile_images/2093807917833281537/2yBgpwVV_200x200.jpg",
+    "isVerified": false,
+    "content": "By midnight PST",
+    "highlightWords": [
+      "midnight"
+    ],
+    "subtitle": "",
+    "timeAgo": "25m",
+    "metrics": {
+      "replies": "122",
+      "retweets": "26",
+      "likes": "607",
+      "views": "58948"
+    },
+    "source": "fxtwitter_api"
+  }
+}

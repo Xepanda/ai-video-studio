@@ -2,8 +2,15 @@ const { chromium } = require('playwright-core');
 const fs = require('fs');
 const path = require('path');
 
-const FOOTAGE_DIR = 'D:\\Projects\\ai-video-studio\\public\\footage\\meta_muse_apple';
-const DOWNLOADS_DIR = path.join(process.env.USERPROFILE, 'Downloads');
+// 仓库根目录: 由本脚本位置推导 (scripts/flow_automation -> ../..), 不再硬编码盘符路径
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
+const FOOTAGE_DIR = process.env.AVS_FLOW_FOOTAGE_DIR
+  ? path.resolve(process.env.AVS_FLOW_FOOTAGE_DIR)
+  : path.join(REPO_ROOT, 'public', 'footage', 'meta_muse_apple');
+const OUT_DIR = process.env.AVS_FLOW_OUT_DIR
+  ? path.resolve(process.env.AVS_FLOW_OUT_DIR)
+  : path.join(REPO_ROOT, 'out');
+const DOWNLOADS_DIR = path.join(process.env.USERPROFILE || process.env.HOME || '.', 'Downloads');
 
 const SCENE_TASKS = [
   {
@@ -35,8 +42,10 @@ const SCENE_TASKS = [
 async function captureSnapshot(client, name) {
   try {
     const { data } = await client.send('Page.captureScreenshot', { format: 'png' });
-    fs.writeFileSync(`D:/Projects/ai-video-studio/out/${name}.png`, Buffer.from(data, 'base64'));
-    console.log(`[Snapshot] Saved D:/Projects/ai-video-studio/out/${name}.png`);
+    const snapshotPath = path.join(OUT_DIR, `${name}.png`);
+    fs.mkdirSync(OUT_DIR, { recursive: true });
+    fs.writeFileSync(snapshotPath, Buffer.from(data, 'base64'));
+    console.log(`[Snapshot] Saved ${snapshotPath}`);
   } catch (e) {
     console.log('[Snapshot Error]', e.message);
   }

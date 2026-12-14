@@ -266,6 +266,8 @@ def main():
     parser.add_argument("--no_normalize_phonetics", dest="normalize_phonetics", action="store_false", help="禁用技术专有名词发音规范化")
     parser.add_argument("--master_audio", action="store_true", default=True, help="启用移动端广播级人声母带增益与动态优化 (默认启用)")
     parser.add_argument("--no_master_audio", dest="master_audio", action="store_false", help="禁用人声母带增益优化")
+    parser.add_argument("--master_profile", type=str, default="",
+                        help="母带链档案 (default / phone_social 手机外放冲击档; 见 audio_mastering.py MASTER_PROFILES)")
     parser.add_argument("--force", action="store_true", default=False, help="强制重新生成所有分镜音频，忽略 MD5 缓存")
     args = parser.parse_args()
 

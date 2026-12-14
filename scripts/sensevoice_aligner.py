@@ -23,6 +23,25 @@ PUBLIC_DIR = os.path.join(PROJECT_ROOT, "public")
 AUDIO_DIR = os.path.join(PUBLIC_DIR, "audio")
 DEFAULT_TIMELINE = os.path.join(PUBLIC_DIR, "timeline.json")
 
+# 从分镜脚本继承到 timeline.json 的视觉元数据字段白名单。
+# 新增分镜组件时必须同步登记其嵌套配置字段, 否则该组件在渲染期会退化为
+# "未提供 xxx 数据" 占位 (W7-8 组件族曾因漏登记而静默失效, 见 tests/test_aligner_meta_fields.py)。
+VISUAL_META_FIELDS = [
+    "title", "badge", "subtitle", "cards", "bulletPoints",
+    "codeSnippet", "codeLang", "codeTitle", "type",
+    "topologyNodes", "topologyLinks", "metrics", "theme", "voiceVolume",
+    "heroImage", "heroVideo", "videoPath", "cameraMotion", "highlights", "pill",
+    "sceneIndex", "totalScenes",
+    "tag", "dateText", "date", "desc",
+    "tweet", "binaryBento", "inverted", "category", "blocksActive", "blocksTotal", "highlightWords",
+    "browser", "image", "url",
+    "wechat", "protocolTower", "packetAssembly", "routerInspection",
+    # W7-8 组件族嵌套配置 (学科可视化 / 工程演示 / 热点互动)
+    "mathFormula", "sequenceDiagram", "pinoutStream",
+    "ide", "asciicast", "commentThread", "trending", "hookCounter",
+    "footage", "video", "src", "mode",
+]
+
 def natural_sort_key(s: str):
     """自然数字排序 (避免 scene_1, scene_10, scene_2 乱序)"""
     return [int(text) if text.isdigit() else text.lower() for text in re.split(r'(\d+)', s)]
@@ -199,17 +218,7 @@ def align_audio_files(
         # 视觉元数据无缝继承
         if script_meta_map and scene_id in script_meta_map:
             meta = script_meta_map[scene_id]
-            for field in [
-                "title", "badge", "subtitle", "cards", "bulletPoints",
-                "codeSnippet", "codeLang", "codeTitle", "type",
-                "topologyNodes", "topologyLinks", "metrics", "theme", "voiceVolume",
-                "heroImage", "heroVideo", "videoPath", "cameraMotion", "highlights", "pill", "sceneIndex", "totalScenes",
-                "tag", "dateText", "date", "desc",
-                "tweet", "binaryBento", "inverted", "category", "blocksActive", "blocksTotal", "highlightWords",
-                "browser", "image", "url",
-                "wechat", "protocolTower", "packetAssembly", "routerInspection",
-                "footage", "video", "src", "mode"
-            ]:
+            for field in VISUAL_META_FIELDS:
                 if field in meta:
                     scene_data[field] = meta[field]
 

@@ -31,6 +31,7 @@ import sys
 import json
 import shutil
 import argparse
+from typing import List
 import numpy as np
 import scipy.signal as signal
 import soundfile as sf
@@ -61,8 +62,42 @@ PLATFORM_LOUDNESS_PRESETS = {
     "web": (-14.0, -1.5),          # YouTube / B站 / 小红书 / Spotify (默认)
     "short_video": (-11.0, -1.5),  # 抖音 / 快手 / Reels
     "broadcast": (-23.0, -2.0),    # EBU R128 广电
+    # 手机外放冲击档: 手机小喇叭放不出低频, 观众常需把音量推到 50% 以上才听得清。
+    # 真实峰值放宽到 -1.0 dBTP (远低于 0 dBFS 削波), 换取更贴近头部短视频博主的
+    # -10.5 LUFS 冲击响度; 配合 MASTER_PROFILES["phone_social"] 的高压比压峰均比使用。
+    "phone_social": (-10.5, -1.0),
 }
 DEFAULT_LOUDNESS_I = -14.0
+
+# 母带链档案 (链参数单一事实源)
+# 核心认知: 语音的"响度上限"由真峰值天花板与峰均比(crest factor)共同决定。
+# 提高压缩比可降低峰均比, 使同样 TP 天花板承载更大平均响度 —— 这是手机外放
+# 变响的关键杠杆 (单纯加大增益只会撞限幅器, 反而失真)。
+MASTER_PROFILES = {
+    "default": {
+        "hpf_freq": 120.0,          # 保留耳机听音的男声温暖基频
+        "presence_boost_db": 4.8,   # 3.2kHz 咬字穿透
+        "highshelf_boost_db": 2.2,  # 6.5kHz 空气感
+        "mud_cut_db": -2.5,         # 380Hz 箱体浊音
+        "comp_threshold_db": -19.0, # 压缩起跳点
+        "comp_ratio": 3.2,          # 压缩比 (越大峰均比越低)
+        "target_rms_db": -10.0,     # 语音 RMS 基线
+        "target_peak_db": -0.4,     # 峰值限幅
+    },
+    "phone_social": {
+        # 手机外放 / 短视频场景: 切掉小喇叭放不出的低频, 拉高清晰度频段,
+        # 用更激进的压峰均比把音量顶上去 (真峰值由 PLATFORM_LOUDNESS_PRESETS 兜底)。
+        "hpf_freq": 170.0,
+        "presence_boost_db": 7.0,
+        "highshelf_boost_db": 3.0,
+        "mud_cut_db": -3.0,
+        "comp_threshold_db": -24.0,
+        "comp_ratio": 5.0,
+        "target_rms_db": -8.0,
+        "target_peak_db": -0.2,
+    },
+}
+DEFAULT_MASTER_PROFILE = "default"
 DEFAULT_LOUDNESS_TP = -1.5
 
 
@@ -122,6 +157,46 @@ def find_ffmpeg() -> str:
     return ""
 
 
+def ffmpeg_supports(ffmpeg_bin: str, filters: List[str]) -> bool:
+    """检测指定 ffmpeg 是否支持所需滤镜。
+
+    Remotion 内置的静态 ffmpeg 为精简构建 (仅 loudnorm, 缺 highpass/equalizer/
+    acompressor/alimiter), 手机外放档案的 EQ+压缩链无法在其中运行。
+    """
+    if not ffmpeg_bin:
+        return False
+    try:
+        res = run_command(
+            [ffmpeg_bin, "-hide_banner", "-filters"],
+            capture_output=True,
+            timeout=30,
+            encoding="utf-8",
+            errors="replace",
+            desc="ffmpeg -filters 能力探测",
+        )
+    except Exception:
+        return False
+    listing = (res.stdout or "") + (res.stderr or "")
+    return all(f in listing for f in filters)
+
+
+def find_ffmpeg_with_filters(filters: List[str]) -> str:
+    """按滤镜能力挑选 ffmpeg: 优先系统全功能版, 其次 Remotion 内置版。"""
+    candidates = []
+    sys_ffmpeg = shutil.which("ffmpeg")
+    if sys_ffmpeg:
+        candidates.append(sys_ffmpeg)
+    remotion_ffmpeg = os.path.join(
+        PROJECT_ROOT, "node_modules", "@remotion", "compositor-win32-x64-msvc", "ffmpeg.exe"
+    )
+    if os.path.exists(remotion_ffmpeg):
+        candidates.append(remotion_ffmpeg)
+    for candidate in candidates:
+        if ffmpeg_supports(candidate, filters):
+            return candidate
+    return candidates[0] if candidates else ""
+
+
 def biquad_peak(x: np.ndarray, freq: float, gain_db: float, q: float = 1.2, sample_rate: int = 24000) -> np.ndarray:
     """
     双二阶峰值 EQ (Peaking Bell Filter)
@@ -166,7 +241,9 @@ def master_audio_array(
     presence_boost_db: float = 4.8,
     hpf_freq: float = 120.0,
     mud_cut_db: float = -2.5,
-    highshelf_boost_db: float = 2.2
+    highshelf_boost_db: float = 2.2,
+    comp_threshold_db: float = -19.0,
+    comp_ratio: float = 3.2
 ) -> np.ndarray:
     """
     对音频数组执行商业级短视频人声母带增益处理
@@ -212,8 +289,8 @@ def master_audio_array(
     power_env = signal.convolve(filtered ** 2, kernel, mode='same')
     rms_env = np.sqrt(np.maximum(1e-9, power_env))
 
-    comp_threshold = 10.0 ** (-19.0 / 20.0)
-    ratio = 3.2
+    comp_threshold = 10.0 ** (comp_threshold_db / 20.0)
+    ratio = max(1.0, comp_ratio)
     gain_multiplier = np.ones_like(rms_env)
     over_mask = rms_env > comp_threshold
     gain_multiplier[over_mask] = (rms_env[over_mask] / comp_threshold) ** (1.0 / ratio - 1.0)
@@ -258,7 +335,12 @@ def master_audio_file(
     target_i: float = DEFAULT_LOUDNESS_I,
     target_tp: float = DEFAULT_LOUDNESS_TP,
     target_lra: float = 2.8,
-    hpf_freq: float = 120.0
+    hpf_freq: float = 120.0,
+    presence_boost_db: float = 4.8,
+    highshelf_boost_db: float = 2.2,
+    mud_cut_db: float = -2.5,
+    comp_threshold_db: float = -19.0,
+    comp_ratio: float = 3.2
 ) -> bool:
     """
     对指定单个音频文件执行母带增益处理，支持 WAV 与 MP3，并可选调用 FFmpeg EBU R128 广播响度校验
@@ -280,7 +362,12 @@ def master_audio_file(
             sr,
             target_rms_db=target_rms_db,
             target_peak_db=target_peak_db,
-            hpf_freq=hpf_freq
+            hpf_freq=hpf_freq,
+            presence_boost_db=presence_boost_db,
+            highshelf_boost_db=highshelf_boost_db,
+            mud_cut_db=mud_cut_db,
+            comp_threshold_db=comp_threshold_db,
+            comp_ratio=comp_ratio
         )
 
         os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
@@ -351,12 +438,33 @@ def master_audio_file(
         return False
 
 
+def build_video_eq_chain(profile: dict) -> str:
+    """按母带档案生成视频段 (最终混音) 的 ffmpeg EQ + 压峰均比链。
+
+    为什么放在视频段而不是 TTS 段: TTS 段链仅对 .wav 生效, 而 edge-tts 产出 .mp3,
+    整条链从未运行; 最终混音始终在视频段, 母带必须作用于此处。
+    """
+    if not profile or profile.get("name") == "default":
+        return ""
+    chain = [
+        f"highpass=f={profile['hpf_freq']}",
+        f"equalizer=f=380:t=q:w=1.2:g={profile['mud_cut_db']}",
+        f"equalizer=f=3200:t=q:w=1.2:g={profile['presence_boost_db']}",
+        f"equalizer=f=6500:t=q:w=1:g={profile['highshelf_boost_db']}",
+        # 压峰均比: 语音响度上限由真峰天花板与峰均比共同决定, 提压缩比可在同一天花板下换更大平均响度
+        (f"acompressor=threshold={profile['comp_threshold_db']}dB:ratio={profile['comp_ratio']}"
+         ":attack=3:release=60:makeup=2"),
+    ]
+    return ",".join(chain)
+
+
 def master_video_file(
     mp4_path: str,
     out_mp4_path: str = None,
     target_i: float = DEFAULT_LOUDNESS_I,
     target_tp: float = DEFAULT_LOUDNESS_TP,
-    target_lra: float = 3.0
+    target_lra: float = 3.0,
+    profile: str = DEFAULT_MASTER_PROFILE
 ) -> bool:
     """
     对已渲染的 MP4 视频执行无损视频直通 + 音频轨 EBU R128 双遍广播母带处理 (Two-Pass Stream Copy Video Loudness Mastering)
@@ -377,15 +485,38 @@ def master_video_file(
         out_mp4_path = mp4_path
 
     tmp_mp4 = mp4_path + ".mastered.mp4"
+    prof = MASTER_PROFILES.get((profile or DEFAULT_MASTER_PROFILE).lower(), MASTER_PROFILES[DEFAULT_MASTER_PROFILE])
+    eq_chain = build_video_eq_chain(prof)
+    if eq_chain:
+        # 档案链需要 highpass/equalizer/acompressor (+alimiter 兜底), 换用全功能 ffmpeg
+        full_ffmpeg = find_ffmpeg_with_filters(["highpass", "equalizer", "acompressor", "alimiter"])
+        if full_ffmpeg and full_ffmpeg != ffmpeg_bin:
+            print(f"  🔧 切换到全功能 FFmpeg (档案链需要 EQ/压缩滤镜): {full_ffmpeg}")
+            ffmpeg_bin = full_ffmpeg
+        elif not ffmpeg_supports(ffmpeg_bin, ["highpass", "equalizer", "acompressor"]):
+            print("  ⚠️ 当前 FFmpeg 缺少档案链所需滤镜, 已降级为纯 loudnorm 标准化 (响度仍按平台预设对齐)")
+            eq_chain = ""
+    # 真峰硬兜底 (仅档案链启用, 保持默认 web 链路行为不变): loudnorm linear 模式的
+    # 实测真峰可能略高于目标, 末端 alimiter 留 1dB 插值余量防削波
+    limiter = ""
+    if eq_chain:
+        limiter = f",alimiter=limit={10 ** ((target_tp - 1.0) / 20.0):.4f}:level=disabled:attack=5:release=50"
     print(f"\n🎬 [Video Loudness Mastering] 正在启动成品视频音轨双遍广播级标准化 (Two-Pass EBU R128)...")
     print(f"  输入文件: {mp4_path}")
     print(f"  目标标准: 综合响度 {target_i} LUFS | 真实峰值 {target_tp} dBFS | 动态跨度 {target_lra} LU")
+    if eq_chain:
+        print(f"  母带档案: {prof.get('name')} | {eq_chain}")
 
     try:
         # Pass 1: 测量整片声学参数 (CRIT-01: 指定 utf-8 encoding 与 errors='replace')
+        measure_filter = (
+            f"{eq_chain},loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}:print_format=json"
+            if eq_chain else
+            f"loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}:print_format=json"
+        )
         cmd_measure = [
             ffmpeg_bin, "-i", mp4_path, "-vn",
-            "-af", f"loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}:print_format=json",
+            "-af", measure_filter,
             "-f", "null", "-"
         ]
         res_measure = run_command(
@@ -423,8 +554,10 @@ def master_video_file(
         target_offset = stats.get("target_offset", "0.0")
 
         # Pass 2: 使用线性恒定增益应用 loudnorm，并加入 aresample=async=1 杜绝音画漂移 (CRIT-03)
-        loudnorm_linear_filter = (
-            f"aresample=async=1,"
+        filter_parts = ["aresample=async=1"]
+        if eq_chain:
+            filter_parts.append(eq_chain)
+        filter_parts.append(
             f"loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}:"
             f"measured_I={measured_i}:"
             f"measured_TP={measured_tp}:"
@@ -432,6 +565,8 @@ def master_video_file(
             f"measured_thresh={measured_thresh}:"
             f"offset={target_offset}:linear=true"
         )
+        filter_parts.append(limiter.lstrip(","))
+        loudnorm_linear_filter = ",".join(filter_parts)
 
         cmd_render = [
             ffmpeg_bin, "-y",
@@ -472,7 +607,12 @@ def master_project_audio(
     target_rms_db: float = -10.0,
     target_peak_db: float = -0.4,
     use_loudnorm: bool = True,
-    hpf_freq: float = 120.0
+    hpf_freq: float = 120.0,
+    presence_boost_db: float = 4.8,
+    highshelf_boost_db: float = 2.2,
+    mud_cut_db: float = -2.5,
+    comp_threshold_db: float = -19.0,
+    comp_ratio: float = 3.2
 ) -> int:
     """
     对指定项目的全部音频文件执行批量母带优化 (支持 .wav 与 .mp3，修复 IMP-04)
@@ -502,7 +642,12 @@ def master_project_audio(
                 target_rms_db=target_rms_db,
                 target_peak_db=target_peak_db,
                 use_loudnorm=use_loudnorm,
-                hpf_freq=hpf_freq
+                hpf_freq=hpf_freq,
+                presence_boost_db=presence_boost_db,
+                highshelf_boost_db=highshelf_boost_db,
+                mud_cut_db=mud_cut_db,
+                comp_threshold_db=comp_threshold_db,
+                comp_ratio=comp_ratio
             ):
                 count += 1
 
@@ -525,7 +670,28 @@ def main():
                         help="目标平台响度预设 (web=YouTube/B站/小红书, short_video=抖音/快手/Reels, broadcast=广电)")
     parser.add_argument("--hpf_freq", type=float, default=120.0, help="高通滤波截止频率 (Hz, 默认 120.0)")
     parser.add_argument("--no_loudnorm", action="store_true", help="禁用 FFmpeg EBU R128 二次校正")
+    parser.add_argument("--profile", type=str, default="", choices=sorted(MASTER_PROFILES),
+                        help="母带链档案 (default=通用; phone_social=手机外放冲击档: 提亮+压峰均比)")
     args = parser.parse_args()
+
+    # 母带链档案解析 (显式 --profile > MASTER_PROFILES 单一事实源 > default)
+    profile_name = (args.profile or os.environ.get("AVS_MASTER_PROFILE") or DEFAULT_MASTER_PROFILE).lower()
+    profile = MASTER_PROFILES.get(profile_name, MASTER_PROFILES[DEFAULT_MASTER_PROFILE])
+    # CLI 显式参数优先于档案默认值 (仅在用户显式改写时生效)
+    if args.target_rms == -10.0:
+        target_rms_db = profile["target_rms_db"]
+    else:
+        target_rms_db = args.target_rms
+    if args.target_peak == -0.4:
+        target_peak_db = profile["target_peak_db"]
+    else:
+        target_peak_db = args.target_peak
+    if args.hpf_freq == 120.0:
+        hpf_freq = profile["hpf_freq"]
+    else:
+        hpf_freq = args.hpf_freq
+    print(f"🎛️ [Master Profile] {profile_name} | HPF {hpf_freq}Hz | 压缩阈值 {profile['comp_threshold_db']}dB "
+          f"| 压缩比 {profile['comp_ratio']}:1 | RMS 目标 {target_rms_db}dBFS | 峰值 {target_peak_db}dBFS")
 
     # 响度目标解析: CLI > 环境变量 (AVS_LOUDNESS_LUFS/TP) > 平台预设 (单一事实源)
     loudness = resolve_loudness_targets(platform=args.platform, target_i=args.target_i, target_tp=args.target_tp)
@@ -535,29 +701,40 @@ def main():
     # 严格传递并检查执行返回值，杜绝 pipeline 静默遮蔽错误 (CRIT-02)
     if args.video:
         success = master_video_file(args.video, args.video,
-                                    target_i=loudness["target_i"], target_tp=loudness["target_tp"])
+                                    target_i=loudness["target_i"], target_tp=loudness["target_tp"],
+                                    profile=profile_name)
         if not success:
             sys.exit(1)
     elif args.file:
         success = master_audio_file(
             args.file,
             args.file,
-            target_rms_db=args.target_rms,
-            target_peak_db=args.target_peak,
+            target_rms_db=target_rms_db,
+            target_peak_db=target_peak_db,
             use_loudnorm=not args.no_loudnorm,
             target_i=loudness["target_i"],
             target_tp=loudness["target_tp"],
-            hpf_freq=args.hpf_freq
+            hpf_freq=hpf_freq,
+            presence_boost_db=profile["presence_boost_db"],
+            highshelf_boost_db=profile["highshelf_boost_db"],
+            mud_cut_db=profile["mud_cut_db"],
+            comp_threshold_db=profile["comp_threshold_db"],
+            comp_ratio=profile["comp_ratio"]
         )
         if not success:
             sys.exit(1)
     elif args.project:
         count = master_project_audio(
             args.project,
-            target_rms_db=args.target_rms,
-            target_peak_db=args.target_peak,
+            target_rms_db=target_rms_db,
+            target_peak_db=target_peak_db,
             use_loudnorm=not args.no_loudnorm,
-            hpf_freq=args.hpf_freq
+            hpf_freq=hpf_freq,
+            presence_boost_db=profile["presence_boost_db"],
+            highshelf_boost_db=profile["highshelf_boost_db"],
+            mud_cut_db=profile["mud_cut_db"],
+            comp_threshold_db=profile["comp_threshold_db"],
+            comp_ratio=profile["comp_ratio"]
         )
         if count == 0:
             sys.exit(1)

@@ -14,6 +14,7 @@ import type {
 } from '../src/components/shorts';
 import { TweetEmbedCard } from '../src/components/shorts';
 import { SafeImage } from '../src/components/shorts/SafeImage';
+import { HookCounterScene } from '../src/components/shorts/HookCounterScene';
 import { safeLoadDemoTimeline } from '../src/utils/safeDemoTimeline';
 import { UniversalScene } from '../src/components/UniversalScene';
 import type { SceneMeta } from '../src/components/UniversalScene';
@@ -378,6 +379,62 @@ function testSsrSafetyInfrastructure() {
 }
 
 /**
+ * 8. 黄金三秒钩子场景 (HookCounterScene) 契约
+ */
+function testHookCounterScene() {
+  console.log('Testing HookCounterScene (golden 3s hook)...');
+
+  const html = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(HookCounterScene, {
+      bigText: '4 个字',
+      title: '连更 19 天后，他只写了 4 个字',
+      badge: '3 秒钩子',
+      progress: { current: 20, total: 28, label: '28 天挑战进度' },
+      accent: '#e11d48',
+      kicker: 'Day 20/ Rest and reset',
+      category: 'AI 前线 · X 动态',
+    })
+  );
+
+  // 视觉锤: 巨型主文字必须出现
+  if (!html.includes('4 个字')) {
+    throw new Error('HookCounterScene missing bigText');
+  }
+  // 冲突断言 + 角标 + 进度锚点
+  if (!html.includes('连更 19 天后') || !html.includes('3 秒钩子')) {
+    throw new Error('HookCounterScene missing hook title/badge');
+  }
+  if (!html.includes('20') || !html.includes('28') || !html.includes('28 天挑战进度')) {
+    throw new Error('HookCounterScene missing progress anchor');
+  }
+  // 强调色 (玫红) 与 kicker
+  if (!html.includes('#e11d48')) {
+    throw new Error('HookCounterScene missing accent color');
+  }
+  if (!html.includes('Rest and reset')) {
+    throw new Error('HookCounterScene missing kicker');
+  }
+
+  // UniversalScene 路由注册 (显式 type)
+  const routed = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(UniversalScene, {
+      scene: {
+        id: 'scene_hook',
+        type: 'HookCounter',
+        durationInFrames: 120,
+        text: '钩子',
+        hookCounter: { bigText: '19 天', title: '钩子标题' },
+      } as SceneMeta,
+    })
+  );
+  if (!routed.includes('19 天')) {
+    throw new Error('UniversalScene HookCounter routing broken');
+  }
+
+  console.log('✓ HookCounterScene tests passed.');
+}
+
+/**
  * 执行全量验证测试
  */
 function runAllBcComponentTests() {
@@ -392,6 +449,7 @@ function runAllBcComponentTests() {
   testTweetTruncation();
   testUniversalSceneBcRouting();
   testSsrSafetyInfrastructure();
+  testHookCounterScene();
 
   console.log('====================================================');
   console.log('✓ All W7-8 B/C Component & Routing tests passed cleanly!');
